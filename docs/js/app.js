@@ -176,6 +176,8 @@ async function renderPanel(main) {
   const container = h('div', {});
 
   main.appendChild(h('div', { class: 'row' }, [viewSel, monthSel]));
+  main.appendChild(h('p', { class: 'hint' },
+    'Los KPIs y el donut describen SOLO el mes elegido en el desplegable de la derecha; elige ahí el mes que quieras ver. La gráfica de barras y la de saldo muestran todos los meses.'));
   main.appendChild(container);
 
   async function paint() {
@@ -343,29 +345,45 @@ async function handleFile(file, area) {
     }
     area.appendChild(metaCard);
 
-    // Resolver cuenta destino.
-    let account = null;
-    if (meta.banco === 'CaixaBank' && meta.iban) {
-      account = (await store.listAccounts()).find(
-        (a) => (a.iban || '').replace(/\s+/g, '').toUpperCase() === meta.iban);
+    // Cuenta de destino: siempre asignable en la subida, con sugerencia
+    // automatica (IBAN exacto; si no, la unica cuenta del mismo banco).
+    const accounts = await store.listAccounts();
+    const normIban = (s) => (s || '').replace(/\s+/g, '').toUpperCase();
+    let suggested = null;
+    if (meta.iban) suggested = accounts.find((a) => normIban(a.iban) === meta.iban) || null;
+    if (!suggested) {
+      const sameBank = accounts.filter((a) => a.bank === meta.banco && !a.isCardAccount);
+      if (sameBank.length === 1) suggested = sameBank[0];
     }
-    const accountCard = card('', h('h2', {}, 'Cuenta de destino'));
-    if (!account) {
-      const isCaixa = meta.banco === 'CaixaBank';
-      if (isCaixa && meta.iban) {
-        accountCard.appendChild(h('p', { class: 'warn' },
-          'El IBAN no existe todavía: crea la cuenta para continuar.'));
-      }
-      const nameIn = h('input', { class: 'input', placeholder: 'Nombre de la cuenta',
-        value: isCaixa ? 'CaixaBank nueva' : 'BBVA personal' });
-      const typeSel = h('select', { class: 'select' },
-        ['personal', 'comun', 'ahorro'].map((t) =>
-          h('option', { value: t, selected: isCaixa && meta.titulares.length > 1 && t === 'comun' },
-            t === 'comun' ? 'común' : t)));
-      const holdersIn = h('input', { class: 'input', placeholder: 'Titular(es)',
-        value: (meta.titulares || []).join(', ') });
-      const createBtn = h('button', { class: 'btn' }, 'Crear cuenta e importar');
-      createBtn.addEventListener('click', async () => {
+
+    const accountCard = card('', h('h2', {}, 'Cuenta de destino'),
+      h('p', { class: 'hint' },
+        'Asigna este fichero a una de tus cuentas. Si es la primera vez, crea la cuenta aqui.'));
+    const accSel = h('select', { class: 'select' }, [
+      h('option', { value: '__new__' }, '\u2795 Crear cuenta nueva\u2026'),
+      ...accounts.map((a) => h('option', { value: String(a.id) },
+        `${a.name} (${a.bank}${a.iban ? ' · ****' + a.iban.slice(-4) : ''})`)),
+    ]);
+    if (suggested) accSel.value = String(suggested.id);
+    const isCaixa = meta.banco === 'CaixaBank';
+    const nameIn = h('input', { class: 'input', placeholder: 'Nombre de la cuenta',
+      value: isCaixa ? 'CaixaBank nueva' : 'BBVA personal' });
+    const typeSel = h('select', { class: 'select' },
+      ['personal', 'comun', 'ahorro'].map((t) =>
+        h('option', { value: t, selected: isCaixa && meta.titulares.length > 1 && t === 'comun' },
+          t === 'común' ? 'común' : t)));
+    const holdersIn = h('input', { class: 'input', placeholder: 'Titular(es)',
+      value: (meta.titulares || []).join(', ') });
+    const newFields = h('div', { class: 'form' }, [nameIn, typeSel, holdersIn]);
+    const toggleNew = () => {
+      newFields.style.display = accSel.value === '__new__' ? '' : 'none';
+    };
+    accSel.addEventListener('change', toggleNew);
+    toggleNew();
+    const goBtn = h('button', { class: 'btn primary' }, 'Continuar \u2192');
+    goBtn.addEventListener('click', async () => {
+      let account;
+      if (accSel.value === '__new__') {
         if (!nameIn.value.trim()) { toast('El nombre es obligatorio', false); return; }
         account = await store.createAccount({
           name: nameIn.value.trim(), bank: meta.banco,
@@ -373,13 +391,19 @@ async function handleFile(file, area) {
           holders: holdersIn.value.trim(),
         });
         toast(`Cuenta '${account.name}' creada`);
-        await reviewAndSave(account, txs, meta, warnings, area, file.name);
-      });
-      accountCard.appendChild(h('div', { class: 'form' }, [nameIn, typeSel, holdersIn, createBtn]));
-      area.appendChild(accountCard);
-      return;
-    }
-    await reviewAndSave(account, txs, meta, warnings, area, file.name);
+      } else {
+        account = accounts.find((a) => String(a.id) === accSel.value);
+        if (account && !account.iban && meta.iban) {
+          await store.put('accounts', { ...account, iban: meta.iban });
+          toast(`IBAN guardado en '${account.name}' para futuras cargas`);
+        }
+      }
+      await reviewAndSave(account, txs, meta, warnings, area, file.name);
+    });
+    accountCard.appendChild(accSel);
+    accountCard.appendChild(newFields);
+    accountCard.appendChild(goBtn);
+    area.appendChild(accountCard);
   } catch (err) {
     area.innerHTML = '';
     area.appendChild(h('div', { class: 'error' }, 'No se pudo importar: ' + err.message));
