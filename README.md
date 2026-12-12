@@ -40,6 +40,15 @@ Se sirve gratis con **GitHub Pages** desde este mismo repositorio.
      empareja con el cargo `Recibo tarjeta crédito` de BBVA (importe opuesto,
      hasta 7 días) y ambos se excluyen de ingresos y gastos; los demás abonos
      restan del gasto de su categoría.
+   - **Aprendizaje desde la tarjeta**: tras importarla se ofrecen reglas
+     sugeridas por comercio (número de compras, importe total, categoría BBVA
+     y categoría propuesta editable), ordenadas por importe. Al aceptarlas se
+     guardan con origen "tarjeta" y se aplican a todas las cuentas. Los
+     comercios se normalizan (sin números ni signos) y encajan por **prefijo
+     de al menos 10 caracteres**, para cubrir los nombres truncados de
+     CaixaBank ("HEREDEROS DE J CO" → "HEREDEROS DE J COLMENA"). Prioridad:
+     regla manual > regla aprendida de la tarjeta > categoría BBVA > cola de
+     pendientes (ordenada por importe).
    - **CaixaBank**: CSV `;` UTF-8 con BOM. Cuenta identificada por el **IBAN**
      de los metadatos (si no existe, se crea en el momento; dos titulares
      sugieren cuenta común); `PAG NOMINAS` tratado como salida; números de

@@ -553,11 +553,15 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
   saveBtn.addEventListener('click', async () => {
     const toSave = rows.filter((r) => r.include).map((r) => ({ ...r.tx }));
     if (!toSave.length) { toast('No hay movimientos marcados', false); return; }
-    const { inserted, skipped, batchId } = await store.saveTransactions(
+    const { inserted, skipped } = await store.saveTransactions(
       account.id, toSave, sourceName || 'import');
     await runPostImport();
     saveBtn.disabled = true;
     toast(`Guardados ${inserted} movimientos`);
+    if (meta.banco === 'BBVA Tarjeta') {
+      await showCardSuggestions(area);
+      return;
+    }
     VIEW = 'panel'; buildNav(); render();
   });
   area.appendChild(h('div', { class: 'btn-row' }, [saveBtn]));
@@ -593,6 +597,102 @@ async function runPostImport() {
 }
 
 // ---------------------------------------------------------------------------
+// Reglas aprendidas desde la tarjeta BBVA
+// ---------------------------------------------------------------------------
+
+/** Guarda una regla aprendida (origen 'tarjeta', prioridad 60: por debajo de
+ * las manuales del usuario y por encima de las genericas) y la aplica a lo ya
+ * guardado: pendientes de todas las cuentas y movimientos de tarjeta con
+ * categoria del banco. */
+async function acceptCardRule(row) {
+  if (!row.category) return;
+  const rules = await store.getAll('rules');
+  if (rules.some((r) => core.normalizeText(r.keyword) === row.name && r.origin === 'tarjeta')) return;
+  await store.put('rules', {
+    id: rules.reduce((m, r) => Math.max(m, r.id), 0) + 1,
+    keyword: row.name, field: 'all', category: row.category,
+    kind: 'gasto', isFixed: 0, priority: 60, origin: 'tarjeta',
+  });
+  const updated = await store.getAll('rules');
+  for (const t of await store.listTransactions()) {
+    if (t.category != null && !t.categoria_banco) continue;
+    const match = core.applyRules(t.concept, t.detail, updated);
+    if (match && (t.category == null || match.origin === 'tarjeta') &&
+        t.category !== match.category) {
+      await store.updateTransaction(t.id, {
+        category: match.category, subcategory: match.subcategory || null,
+        isFixed: match.isFixed ?? null,
+      });
+    }
+  }
+}
+
+/** Pantalla 'Reglas sugeridas desde la tarjeta': comercios agrupados,
+ * ordenados por importe, con categoria propuesta editable. */
+async function showCardSuggestions(area) {
+  area.innerHTML = '';
+  const cardTxs = (await store.listTransactions()).filter((t) => t.categoria_banco);
+  const suggestions = core.cardMerchantSuggestions(cardTxs);
+  const categories = (await store.getAll('categories')).filter((c) => c.kind === 'gasto');
+  const cardMap = {
+    ...core.CARD_CATEGORY_MAP_DEFAULTS,
+    ...((await store.getMeta('cardCategoryMap')) || {}),
+  };
+  const sugCard = card('', h('h2', {}, 'Reglas sugeridas desde la tarjeta'),
+    h('p', { class: 'hint' },
+      'Un comercio aceptado crea una regla (origen tarjeta) que se aplica a todas las cuentas, presentes y futuras. Las reglas manuales tienen prioridad sobre estas.'));
+  if (!suggestions.length) {
+    sugCard.appendChild(h('p', {}, 'Sin comercios con nombre suficiente para sugerir reglas.'));
+    const skip = h('button', { class: 'btn' }, 'Continuar');
+    skip.addEventListener('click', () => { VIEW = 'panel'; buildNav(); render(); });
+    sugCard.appendChild(h('div', { class: 'btn-row' }, [skip]));
+    area.appendChild(sugCard);
+    return;
+  }
+  const rows = suggestions.map((s) => ({
+    ...s, category: cardMap[s.categoriaBanco] || '',
+  }));
+  for (const row of rows) {
+    const sel = h('select', { class: 'select' }, [
+      h('option', { value: '' }, '\u2014 sin regla \u2014'),
+      ...categories.map((c) => h('option', { value: c.name }, c.name)),
+    ]);
+    sel.value = row.category;
+    sel.addEventListener('change', () => { row.category = sel.value; });
+    const accept = h('button', { class: 'btn small' }, '\u2713');
+    accept.addEventListener('click', async () => {
+      if (!row.category) { toast('Elige una categoría primero', false); return; }
+      await acceptCardRule(row);
+      accept.disabled = true;
+      accept.textContent = '\u2713 hecha';
+      toast(`Regla '${row.name}' guardada`);
+    });
+    sugCard.appendChild(h('div', { class: 'tx-row' }, [
+      h('div', { class: 'tx-main' }, [
+        h('span', { class: 'tx-concept' }, row.name),
+        h('span', { class: 'tx-sub' },
+          `${row.count} compra${row.count === 1 ? '' : 's'} \u00b7 ${core.fmtEur(Math.abs(row.total))}` +
+          ` \u00b7 BBVA: ${row.categoriaBanco || '\u2014'}`),
+      ]),
+      h('div', { class: 'btn-row' }, [sel, accept]),
+    ]));
+  }
+  const allBtn = h('button', { class: 'btn primary' }, '\u2705 Aceptar todas');
+  allBtn.addEventListener('click', async () => {
+    let n = 0;
+    for (const row of rows) {
+      if (row.category) { await acceptCardRule(row); n++; }
+    }
+    toast(`${n} reglas guardadas`);
+    VIEW = 'panel'; buildNav(); render();
+  });
+  const skipBtn = h('button', { class: 'btn' }, 'Saltar');
+  skipBtn.addEventListener('click', () => { VIEW = 'panel'; buildNav(); render(); });
+  sugCard.appendChild(h('div', { class: 'btn-row' }, [allBtn, skipBtn]));
+  area.appendChild(sugCard);
+}
+
+// ---------------------------------------------------------------------------
 // Vista: Pendientes (categorizacion)
 // ---------------------------------------------------------------------------
 
@@ -600,7 +700,9 @@ async function renderPendientes(main) {
   const categories = await store.getAll('categories');
   const allTxs = await store.listTransactions();
   const accounts = await store.listAccounts();
-  const pending = allTxs.filter((t) => !t.category && !t.isInternal && !t.isPaired);
+  const pending = allTxs
+    .filter((t) => !t.category && !t.isInternal && !t.isPaired)
+    .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
   title(main, '🏷️ Pendientes de clasificar',
     pending.length ? `${pending.length} movimientos sin categoría. La palabra clave se guarda como regla.` : '');
 

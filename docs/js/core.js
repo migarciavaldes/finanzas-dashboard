@@ -304,14 +304,13 @@ export const CARD_RECEIPT_CONCEPT = 'RECIBO MES ANTERIOR';
  * Editable en Ajustes (se guarda en IndexedDB); las reglas tienen prioridad. */
 export const CARD_CATEGORY_MAP_DEFAULTS = {
   'Ocio': 'Ocio',
-  'Compras': 'Otros gastos',
+  'Compras': 'Compras',
   'Transporte': 'Transporte',
-  'Hogar': 'Vivienda',
-  'Viajes': 'Ocio',
+  'Hogar': 'Hogar',
+  'Viajes': 'Viajes',
   'Salud y belleza': 'Salud',
   'Efectivo y servicios bancarios': 'Comisiones',
   'Asociaciones y organizaciones': 'Otros gastos',
-  'Otros ingresos': 'Otros ingresos',
 };
 
 function cardHeaderNames(rows) {
@@ -575,6 +574,7 @@ export const DEFAULT_CATEGORIES = [
   ['Restauracion', 'gasto', 0], ['Suscripciones', 'gasto', 1], ['Seguros', 'gasto', 1],
   ['Impuestos', 'gasto', 1], ['Prestamos', 'gasto', 1], ['Comisiones', 'gasto', 1],
   ['Educacion', 'gasto', 0], ['Ropa', 'gasto', 0], ['Personal domestico', 'gasto', 1],
+  ['Viajes', 'gasto', 0], ['Compras', 'gasto', 0], ['Hogar', 'gasto', 0],
   ['Otros gastos', 'gasto', 0], ['Tarjeta (sin detalle)', 'gasto', 0],
   ['Nomina', 'ingreso', 1], ['Otros ingresos', 'ingreso', 0],
 ];
@@ -628,7 +628,24 @@ export const DEFAULT_RULES = [
 // Categorizacion por reglas
 // ---------------------------------------------------------------------------
 
-/** Primera regla que encaja (por prioridad) sobre texto normalizado, o null. */
+/** Comercio normalizado: mayusculas, sin numeros ni signos, espacios unicos. */
+export function normalizeMerchant(name) {
+  return normalizeText(String(name || '').replace(/[0-9.,;:\-_/()*]+/g, ' '))
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** Longitud del prefijo comun de dos textos. */
+export function commonPrefixLen(a, b) {
+  let i = 0;
+  const n = Math.min(a.length, b.length);
+  while (i < n && a[i] === b[i]) i++;
+  return i;
+}
+
+/** Primera regla que encaja (por prioridad) sobre texto normalizado, o null.
+ * Las reglas aprendidas de la tarjeta (origin 'tarjeta') tambien encajan por
+ * PREFIJO de al menos 10 caracteres: CaixaBank trunca los nombres de comercio
+ * ('HEREDEROS DE J CO' frente a 'HEREDEROS DE J COLMENA'). */
 export function applyRules(concept, detail, rules) {
   const conceptN = normalizeText(concept);
   const detailN = normalizeText(detail);
@@ -640,7 +657,8 @@ export function applyRules(concept, detail, rules) {
     const haystacks = [];
     if (field === 'all' || field === 'concepto') haystacks.push(conceptN);
     if (field === 'all' || field === 'detalle') haystacks.push(detailN);
-    if (haystacks.some((h) => h && h.includes(keyword))) return rule;
+    if (haystacks.some((h) => h && (h.includes(keyword) ||
+        (rule.origin === 'tarjeta' && commonPrefixLen(h, keyword) >= 10)))) return rule;
   }
   return null;
 }
@@ -716,6 +734,33 @@ export function detectLabelBased(txs, labels) {
     }
   }
   return changed;
+}
+
+/**
+ * Comercios de la tarjeta agrupados para sugerir reglas: nombre normalizado,
+ * n. de compras, importe total (negativo) y categoria BBVA mas frecuente.
+ * Solo comercios con nombre de al menos 10 caracteres (los mas cortos no dan
+ * reglas fiables por prefijo). Ordenados por importe, del mayor al menor.
+ */
+export function cardMerchantSuggestions(cardTxs) {
+  const map = new Map();
+  for (const t of cardTxs) {
+    if (t.amount >= 0) continue;
+    if (normalizeText(t.concept) === CARD_RECEIPT_CONCEPT) continue;
+    const name = normalizeMerchant(t.concept);
+    if (name.length < 10) continue;
+    const g = map.get(name) || { name, count: 0, total: 0, bankCats: new Map() };
+    g.count++;
+    g.total += t.amount;
+    if (t.categoria_banco) g.bankCats.set(t.categoria_banco, (g.bankCats.get(t.categoria_banco) || 0) + 1);
+    map.set(name, g);
+  }
+  return [...map.values()]
+    .map((g) => ({
+      name: g.name, count: g.count, total: g.total,
+      categoriaBanco: [...g.bankCats.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null,
+    }))
+    .sort((a, b) => a.total - b.total);
 }
 
 function oppositeAmount(a, b) {

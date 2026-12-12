@@ -100,6 +100,16 @@ export async function ensureSeedData() {
   if (!(await getAll('categories')).length) {
     await putMany('categories', DEFAULT_CATEGORIES.map(([name, kind, isFixed], i) => (
       { id: i + 1, name, kind, isFixed })));
+  } else {
+    // Migration: anade categorias nuevas de la version (p. ej. Viajes,
+    // Compras, Hogar) sin tocar las existentes ni sus ids.
+    const existing = new Set((await getAll('categories')).map((c) => c.name));
+    let nextCat = await nextId('categories');
+    for (const [name, kind, isFixed] of DEFAULT_CATEGORIES) {
+      if (!existing.has(name)) {
+        await put('categories', { id: nextCat++, name, kind, isFixed });
+      }
+    }
   }
   if (!(await getAll('rules')).length) {
     await putMany('rules', DEFAULT_RULES.map((r, i) => ({ id: i + 1, ...r })));

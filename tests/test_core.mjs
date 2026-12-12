@@ -19,6 +19,7 @@ import {
   expensesByCategoryDetail, balanceEvolution, balanceEvolutionTotal,
   DEFAULT_RULES, parseBBVACard, isBBVACardRows, matchCardReceipts,
   cardReceiptPairingWarnings, CARD_RECEIPT_CONCEPT, CARD_CATEGORY_MAP_DEFAULTS,
+  normalizeMerchant, cardMerchantSuggestions, commonPrefixLen, DEFAULT_CATEGORIES,
 } from '../docs/js/core.js';
 import { readSheetRows } from '../docs/js/xlsx.js';
 
@@ -382,4 +383,61 @@ test('CARD_CATEGORY_MAP_DEFAULTS: las categorias sin asignar no existen', () => 
   assert.ok(!('No categorizable' in CARD_CATEGORY_MAP_DEFAULTS));
   assert.ok(!('Pendiente de categorizar gastos' in CARD_CATEGORY_MAP_DEFAULTS));
   assert.ok(CARD_RECEIPT_CONCEPT === 'RECIBO MES ANTERIOR');
+});
+
+// --- Aprendizaje de categorias desde la tarjeta ---------------------------------
+
+test('DEFAULT_CATEGORIES incluye Viajes, Compras y Hogar', () => {
+  const names = DEFAULT_CATEGORIES.map(([n]) => n);
+  for (const c of ['Viajes', 'Compras', 'Hogar']) assert.ok(names.includes(c));
+});
+
+test('normalizeMerchant: sin numeros ni signos, espacios unicos', () => {
+  assert.equal(normalizeMerchant('MERCADONA 16165 MADRID'), 'MERCADONA MADRID');
+  assert.equal(normalizeMerchant('  tienda-ropa, sur S.L.'), 'TIENDA ROPA SUR S L');
+  assert.equal(normalizeMerchant('DIA 16165'), 'DIA');
+});
+
+test('applyRules: manual > tarjeta > generica, y prefijo >= 10 por truncado', () => {
+  const rules = [
+    { keyword: 'RESTAURANTE LA ESQUINA', field: 'all', category: 'Restauracion', kind: 'gasto', priority: 60, origin: 'tarjeta' },
+    { keyword: 'MERCADONA', field: 'all', category: 'Supermercado', kind: 'gasto', priority: 100 },
+  ];
+  // Prefijo: CaixaBank trunca el nombre del comercio.
+  const truncated = applyRules('HEREDEROS DE J CO', '', [
+    { keyword: 'HEREDEROS DE J COLMENA', field: 'all', category: 'Otros gastos', kind: 'gasto', priority: 60, origin: 'tarjeta' },
+  ]);
+  assert.equal(truncated.category, 'Otros gastos');
+  // Prefijo corto (< 10) no encaja.
+  const short = applyRules('HEREDEROS', '', [
+    { keyword: 'HEREDEROS DE J COLMENA', field: 'all', category: 'Otros gastos', kind: 'gasto', priority: 60, origin: 'tarjeta' },
+  ]);
+  assert.equal(short, null);
+  // Manual (50) gana a tarjeta (60).
+  const manualWins = applyRules('RESTAURANTE LA ESQUINA', '', [
+    { keyword: 'RESTAURANTE LA ESQUINA', field: 'all', category: 'Ocio', kind: 'gasto', priority: 50 },
+    ...rules,
+  ]);
+  assert.equal(manualWins.category, 'Ocio');
+  // Tarjeta (60) gana a generica (100) por prefijo o inclusion.
+  const cardWins = applyRules('TIENDA ROPA SUR S.A.', '', [
+    { keyword: 'TIENDA ROPA SUR', field: 'all', category: 'Compras', kind: 'gasto', priority: 60, origin: 'tarjeta' },
+    { keyword: 'TIENDA ROPA', field: 'all', category: 'Ropa', kind: 'gasto', priority: 100 },
+  ]);
+  assert.equal(cardWins.category, 'Compras');
+  assert.equal(commonPrefixLen('HEREDEROS DE J CO', 'HEREDEROS DE J COLMENA'), 17);
+});
+
+test('cardMerchantSuggestions: agrupa por comercio y ordena por importe', async () => {
+  const { card } = await loadSamples();
+  const sug = cardMerchantSuggestions(card.txs);
+  assert.ok(sug.length >= 5);
+  // Ordenado por importe total ascendente (los totales son negativos).
+  for (let i = 1; i < sug.length; i++) assert.ok(sug[i - 1].total <= sug[i].total);
+  const rest = sug.find((s) => s.name === 'RESTAURANTE LA ESQUINA');
+  assert.equal(rest.count, 1);
+  assert.equal(rest.categoriaBanco, 'Ocio');
+  assert.ok(!sug.some((s) => s.name === 'RECIBO MES ANTERIOR'));
+  // Abonos excluidos.
+  assert.ok(!sug.some((s) => s.name.includes('BONIFICACION')));
 });
