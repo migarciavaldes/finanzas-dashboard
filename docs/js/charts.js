@@ -39,7 +39,8 @@ function render(container, config) {
   container.innerHTML = '';
   const canvas = document.createElement('canvas');
   container.appendChild(canvas);
-  return getChart()(canvas, config);
+  const Chart = getChart();
+  return new Chart(canvas, config);
 }
 
 /** Barras agrupadas (+ series con type:'line' superpuestas). */
@@ -63,6 +64,7 @@ export function barLineChart(container, labels, series) {
           borderRadius: 4,
         });
   render(container, {
+    type: 'bar',
     data: { labels, datasets },
     options: { ...BASE_OPTIONS, interaction: { mode: 'index', intersect: false } },
   });
