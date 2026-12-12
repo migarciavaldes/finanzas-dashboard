@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <!-- Bloquea todo acceso a red desde la app: solo ficheros propios, sin conexiones a terceros. -->
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self'; connect-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Finanzas del hogar</title>
+  <meta name="description" content="Gestion de las finanzas de un hogar. Todo en tu telefono: sin servidores ni servicios externos.">
+  <meta name="theme-color" content="#1b5e20">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Finanzas">
+  <link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+  <header class="app-header">
+    <span class="app-title">🏠 Finanzas del hogar</span>
+    <span class="app-badge">local · sin nube</span>
+  </header>
+  <main id="main"></main>
+  <nav id="nav" class="bottom-nav" aria-label="Navegación principal"></nav>
+  <!-- Librerias incluidas en el proyecto (sin CDN ni peticiones a terceros) -->
+  <script src="./lib/xlsx.full.min.js"></script>
+  <script src="./lib/chart.umd.min.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

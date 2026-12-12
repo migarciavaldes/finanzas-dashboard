@@ -1,0 +1,8 @@
+{
+  "name": "finanzas-dashboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "python scripts/generar_datos_ejemplo.py && node --test tests/test_core.mjs"
+  }
+}

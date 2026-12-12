@@ -1,0 +1,730 @@
+/**
+ * app.js — Interfaz movil-first (PWA).
+ *
+ * Vistas en pestañas inferiores: Panel, Importar, Pendientes, Traspasos, Más.
+ * Todos los datos viven en IndexedDB del telefono (ver store.js); la copia de
+ * seguridad se exporta/importa como fichero JSON.
+ */
+
+'use strict';
+
+import * as core from './core.js';
+import { readSheetRows } from './xlsx.js';
+import * as store from './store.js';
+import { barLineChart, donutChart, lineChart } from './charts.js';
+
+const $ = (sel) => document.querySelector(sel);
+const h = (tag, attrs = {}, children = []) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (k === 'html') node.innerHTML = v;
+    else node.setAttribute(k, v);
+  }
+  for (const child of [].concat(children)) {
+    if (child == null) continue;
+    node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+  }
+  return node;
+};
+
+let VIEW = 'panel';
+
+// ---------------------------------------------------------------------------
+// Arranque
+// ---------------------------------------------------------------------------
+
+document.addEventListener('DOMContentLoaded', async () => {
+  await store.ensureSeedData();
+  buildNav();
+  await render();
+  setupUpdateBanner();
+  await maybeBackupReminder();
+  await store.requestPersistentStorage();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+});
+
+// --- Aviso de version nueva del service worker --------------------------------
+
+let updating = false;
+
+function setupUpdateBanner() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (updating) location.reload();
+  });
+  navigator.serviceWorker.ready.then((registration) => {
+    if (registration.waiting) showUpdateBanner(registration);
+    registration.addEventListener('updatefound', () => {
+      const installing = registration.installing;
+      if (!installing) return;
+      installing.addEventListener('statechange', () => {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+          showUpdateBanner(registration);
+        }
+      });
+    });
+  });
+}
+
+function showUpdateBanner(registration) {
+  if (document.querySelector('.update-banner')) return;
+  const banner = h('div', { class: 'update-banner' }, [
+    h('span', {}, 'Hay una versión nueva, recargar'),
+    h('button', {
+      class: 'btn small',
+      onclick: () => {
+        updating = true;
+        registration.waiting?.postMessage({ action: 'SKIP_WAITING' });
+      },
+    }, 'Recargar'),
+  ]);
+  document.body.prepend(banner);
+}
+
+// --- Recordatorio de copia de seguridad (> 30 dias) ---------------------------
+
+async function maybeBackupReminder() {
+  try {
+    const days = await store.daysSinceLastBackup();
+    const hasData = (await store.listTransactions()).length > 0;
+    if (hasData && (days == null || days > 30)) {
+      const banner = h('div', { class: 'backup-banner' }, [
+        h('span', {}, days == null
+          ? 'Tus datos solo viven en este teléfono: todavía no has exportado ninguna copia.'
+          : `Hacen ${days} días desde tu última copia de seguridad.`),
+        h('button', { class: 'btn small', onclick: () => { VIEW = 'mas'; buildNav(); render(); } },
+          'Exportar copia'),
+      ]);
+      document.body.prepend(banner);
+    }
+  } catch { /* no bloquea el arranque */ }
+}
+
+const TABS = [
+  ['panel', '📊', 'Panel'],
+  ['importar', '📥', 'Importar'],
+  ['pendientes', '🏷️', 'Pendientes'],
+  ['traspasos', '🔁', 'Traspasos'],
+  ['mas', '⚙️', 'Más'],
+];
+
+function buildNav() {
+  const nav = $('#nav');
+  nav.innerHTML = '';
+  for (const [id, icon, label] of TABS) {
+    nav.appendChild(h('button', {
+      class: 'tab' + (VIEW === id ? ' active' : ''),
+      'data-view': id,
+      onclick: () => { VIEW = id; buildNav(); render(); },
+    }, [h('span', { class: 'tab-icon' }, icon), h('span', { class: 'tab-label' }, label)]));
+  }
+}
+
+async function render() {
+  const main = $('#main');
+  main.innerHTML = '';
+  try {
+    if (VIEW === 'panel') await renderPanel(main);
+    else if (VIEW === 'importar') await renderImport(main);
+    else if (VIEW === 'pendientes') await renderPendientes(main);
+    else if (VIEW === 'traspasos') await renderTraspasos(main);
+    else await renderMas(main);
+  } catch (err) {
+    main.appendChild(h('div', { class: 'error' }, 'Error: ' + err.message));
+  }
+}
+
+function title(main, text, subtitle = '') {
+  main.appendChild(h('h1', {}, text));
+  if (subtitle) main.appendChild(h('p', { class: 'subtitle' }, subtitle));
+}
+
+function card(cls = '', ...children) {
+  return h('div', { class: 'card ' + cls }, children);
+}
+
+function toast(msg, ok = true) {
+  const node = h('div', { class: 'toast ' + (ok ? 'ok' : 'err') }, msg);
+  document.body.appendChild(node);
+  setTimeout(() => node.remove(), 4000);
+}
+
+// ---------------------------------------------------------------------------
+// Vista: Panel
+// ---------------------------------------------------------------------------
+
+async function renderPanel(main) {
+  const accounts = await store.listAccounts();
+  const allTxs = await store.listTransactions();
+  title(main, '📊 Panel', 'Hogar · Personal · Común — siempre sin traspasos internos');
+
+  if (!allTxs.length) {
+    main.appendChild(card('', h('p', {}, 'Todavía no hay movimientos. Importa un extracto en la pestaña 📥 Importar.')));
+    return;
+  }
+
+  // Selector de vista y mes.
+  let view = 'Hogar';
+  const viewSel = h('select', { class: 'select', onchange: (e) => { view = e.target.value; paint(); } },
+    ['Hogar', 'Personal', 'Común'].map((v) => h('option', { value: v }, v)));
+  const monthSel = h('select', { class: 'select', onchange: (e) => { paint(); } });
+  const typeFilter = { Hogar: null, Personal: ['personal', 'tarjeta'], Común: ['comun'] };
+  const container = h('div', {});
+
+  main.appendChild(h('div', { class: 'row' }, [viewSel, monthSel]));
+  main.appendChild(container);
+
+  async function paint() {
+    container.innerHTML = '';
+    const viewAccounts = accounts.filter((a) =>
+      typeFilter[view] == null || typeFilter[view].includes(a.type));
+    const viewIds = new Set(viewAccounts.map((a) => a.id));
+    const viewTxs = allTxs.filter((t) => viewIds.has(t.accountId));
+    const months = [...new Set(viewTxs.map((t) => t.date.slice(0, 7)))].sort();
+    if (!months.length) {
+      container.appendChild(card('', h('p', {}, 'Sin movimientos en esta vista.')));
+      return;
+    }
+    const currentSel = monthSel.value;
+    monthSel.innerHTML = '';
+    for (const m of months) monthSel.appendChild(h('option', { value: m }, m));
+    if (currentSel && months.includes(currentSel)) monthSel.value = currentSel;
+    const month = monthSel.value || months[months.length - 1];
+
+    const kpis = core.monthKPIs(viewTxs, viewAccounts, month);
+    container.appendChild(kpiGrid(kpis));
+
+    container.appendChild(card('', h('p', { class: 'hint' },
+      `🔁 Traspasos del mes: ${core.fmtEur(kpis.traspasosMes)} (excluidos de ingresos y gastos)`)));
+    for (const w of kpis.avisos) container.appendChild(h('div', { class: 'warn' }, w));
+
+    const flows = core.effectiveFlows(viewTxs, viewAccounts);
+
+    // Grafico 1: ingresos vs gastos vs ahorro.
+    const g1 = card('', h('h2', {}, 'Ingresos vs gastos vs ahorro'));
+    const g1div = h('div', {});
+    g1.appendChild(g1div);
+    container.appendChild(g1);
+    barLineChart(g1div,
+      core.monthlySeries(flows).map((s) => s.month),
+      [
+        { name: 'Ingresos', values: core.monthlySeries(flows).map((s) => s.Ingresos), color: '#2e7d32' },
+        { name: 'Gastos', values: core.monthlySeries(flows).map((s) => s.Gastos), color: '#c62828' },
+        { name: 'Ahorro', values: core.monthlySeries(flows).map((s) => s.Ahorro), type: 'line', color: '#1565c0' },
+      ]);
+
+    // Grafico 2: donut de categorias del mes.
+    const g2 = card('', h('h2', {}, `Gasto por categoría — ${month}`));
+    const g2div = h('div', {});
+    g2.appendChild(g2div);
+    container.appendChild(g2);
+    const donut = core.expensesByCategoryDetail(flows, month);
+    donutChart(g2div,
+      donut.map((d) => d.category + (d.subcategory ? ` / ${d.subcategory}` : '')),
+      donut.map((d) => d.gasto));
+
+    // Grafico 3: evolucion del saldo.
+    const g3 = card('', h('h2', {}, 'Evolución del saldo'));
+    const g3div = h('div', {});
+    g3.appendChild(g3div);
+    container.appendChild(g3);
+    lineChart(g3div, [{ name: 'Total', points: core.balanceEvolutionTotal(viewTxs, viewAccounts) }]);
+
+    // Ultimos movimientos.
+    const list = card('', h('h2', {}, 'Últimos movimientos'));
+    for (const tx of viewTxs.slice(-15).reverse()) {
+      const account = accounts.find((a) => a.id === tx.accountId);
+      list.appendChild(h('div', { class: 'tx-row' }, [
+        h('div', { class: 'tx-main' }, [
+          h('span', { class: 'tx-concept' }, tx.concept || tx.detail || '(sin detalle)'),
+          h('span', { class: 'tx-sub' }, `${core.fmtDateEs(tx.date)} · ${account ? account.name : ''} · ${tx.category || 'sin categoría'}`),
+        ]),
+        h('span', { class: 'tx-amount ' + (tx.amount >= 0 ? 'pos' : 'neg') }, core.signEur(tx.amount) + ' €'),
+      ]));
+    }
+    container.appendChild(list);
+  }
+  await paint();
+}
+
+function kpiGrid(k) {
+  const delta = (cur, prev, unit = ' €', dec = 2) => {
+    if (!prev) return '';
+    const d = cur - prev;
+    const cls = d >= 0 ? 'pos' : 'neg';
+    return `<span class="delta ${cls}">${d >= 0 ? '▲' : '▼'} ${d.toFixed(dec)}${unit}</span>`;
+  };
+  const deltaPP = (cur, prev) => {
+    const d = (cur - prev) * 100;
+    return `<span class="delta ${d >= 0 ? 'pos' : 'neg'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(d).toFixed(1)} pp</span>`;
+  };
+  return h('div', { class: 'kpi-grid' }, [
+    kpi('Ingresos', core.fmtEur(k.ingresos), delta(k.ingresos, k.prevIngresos)),
+    kpi('Gastos', core.fmtEur(k.gastos), delta(k.gastos, k.prevGastos)),
+    kpi('Ahorro neto', core.fmtEur(k.ahorro), delta(k.ahorro, k.prevAhorro)),
+    kpi('Tasa de ahorro', (k.tasaAhorro * 100).toFixed(1) + ' %', deltaPP(k.tasaAhorro, k.prevTasaAhorro)),
+    kpi('Liquidez', core.fmtEur(k.liquidez), delta(k.liquidez, k.prevLiquidez)),
+    kpi('Meses de colchón', k.mesesColchon.toFixed(1), delta(k.mesesColchon, k.prevMesesColchon, '', 1)),
+  ]);
+}
+
+function kpi(label, value, deltaHtml) {
+  return h('div', { class: 'kpi' }, [
+    h('span', { class: 'kpi-label' }, label),
+    h('span', { class: 'kpi-value' }, value),
+    deltaHtml ? h('span', { html: deltaHtml }) : null,
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// Vista: Importar
+// ---------------------------------------------------------------------------
+
+async function renderImport(main) {
+  title(main, '📥 Importar extractos',
+    'BBVA: Excel hoja "Informe BBVA". CaixaBank: CSV ";". Del más reciente al más antiguo: se ordenan al importar.');
+
+  const input = h('input', { type: 'file', accept: '.xlsx,.xls,.csv', class: 'file-input' });
+  const area = h('div', {});
+  main.appendChild(card('', input, area));
+  input.addEventListener('change', () => {
+    if (input.files[0]) handleFile(input.files[0], area);
+  });
+}
+
+async function handleFile(file, area) {
+  area.innerHTML = '';
+  area.appendChild(h('p', { class: 'hint' }, 'Leyendo ' + file.name + '…'));
+  try {
+    let parsed;
+    if (/\.csv$/i.test(file.name)) {
+      parsed = core.parseCaixaBank(await file.text());
+    } else if (/\.xlsx?$/i.test(file.name)) {
+      const rows = await readSheetRows(await file.arrayBuffer(), 'Informe BBVA');
+      parsed = core.parseBBVARows(rows);
+    } else {
+      throw new Error('Formato no soportado. Usa .xlsx (BBVA) o .csv (CaixaBank).');
+    }
+    const { txs, meta, warnings } = parsed;
+    area.innerHTML = '';
+
+    // Metadatos.
+    const metaCard = card('', h('h2', {}, 'Fichero reconocido'));
+    metaCard.appendChild(h('p', {},
+      `${meta.filasLeidas} movimientos · ${core.fmtDateEs(meta.rango[0])} → ${core.fmtDateEs(meta.rango[1])}`));
+    if (meta.iban) metaCard.appendChild(h('p', {}, `IBAN: ${meta.iban}`));
+    if (meta.titulares && meta.titulares.length) {
+      metaCard.appendChild(h('p', {}, `Titulares: ${meta.titulares.join(', ')}`));
+    }
+    if (meta.saldoDisponible != null) {
+      metaCard.appendChild(h('p', {}, `Saldo disponible (cabecera): ${core.fmtEur(meta.saldoDisponible)}`));
+    }
+    area.appendChild(metaCard);
+
+    // Resolver cuenta destino.
+    let account = null;
+    if (meta.banco === 'CaixaBank' && meta.iban) {
+      account = (await store.listAccounts()).find(
+        (a) => (a.iban || '').replace(/\s+/g, '').toUpperCase() === meta.iban);
+    }
+    const accountCard = card('', h('h2', {}, 'Cuenta de destino'));
+    if (!account) {
+      const isCaixa = meta.banco === 'CaixaBank';
+      if (isCaixa && meta.iban) {
+        accountCard.appendChild(h('p', { class: 'warn' },
+          'El IBAN no existe todavía: crea la cuenta para continuar.'));
+      }
+      const nameIn = h('input', { class: 'input', placeholder: 'Nombre de la cuenta',
+        value: isCaixa ? 'CaixaBank nueva' : 'BBVA personal' });
+      const typeSel = h('select', { class: 'select' },
+        ['personal', 'comun', 'ahorro'].map((t) =>
+          h('option', { value: t, selected: isCaixa && meta.titulares.length > 1 && t === 'comun' },
+            t === 'comun' ? 'común' : t)));
+      const holdersIn = h('input', { class: 'input', placeholder: 'Titular(es)',
+        value: (meta.titulares || []).join(', ') });
+      const createBtn = h('button', { class: 'btn' }, 'Crear cuenta e importar');
+      createBtn.addEventListener('click', async () => {
+        if (!nameIn.value.trim()) { toast('El nombre es obligatorio', false); return; }
+        account = await store.createAccount({
+          name: nameIn.value.trim(), bank: meta.banco,
+          iban: meta.iban || null, type: typeSel.value,
+          holders: holdersIn.value.trim(),
+        });
+        toast(`Cuenta '${account.name}' creada`);
+        await reviewAndSave(account, txs, meta, warnings, area, file.name);
+      });
+      accountCard.appendChild(h('div', { class: 'form' }, [nameIn, typeSel, holdersIn, createBtn]));
+      area.appendChild(accountCard);
+      return;
+    }
+    await reviewAndSave(account, txs, meta, warnings, area, file.name);
+  } catch (err) {
+    area.innerHTML = '';
+    area.appendChild(h('div', { class: 'error' }, 'No se pudo importar: ' + err.message));
+  }
+}
+
+async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
+  area.innerHTML = '';
+
+  // Validacion de cadena de saldos.
+  const chain = core.validateBalanceChain(txs, meta.saldoDisponible ?? null);
+  if (!chain.length) {
+    area.appendChild(h('div', { class: 'ok' }, '✅ Cadena de saldos verificada sin saltos.'));
+  } else {
+    area.appendChild(h('div', { class: 'warn' }, '⚠️ Validación de saldos:'));
+    for (const w of chain) area.appendChild(h('div', { class: 'warn small' }, w));
+  }
+  for (const w of warnings) area.appendChild(h('div', { class: 'hint' }, '· ' + w));
+
+  // Auto-categorizacion.
+  core.categorizePending(txs, await store.getAll('rules'));
+  if (meta.banco === 'CaixaBank') core.postprocessCaixaReturns(txs);
+
+  // Revision compacta para movil: cada fila con toggle de inclusion y
+  // categoria (solo si no la asigno una regla).
+  const reviewCard = card('', h('h2', {}, 'Revisión antes de guardar'),
+    h('p', { class: 'hint' }, 'Desmarca lo que no quieras guardar. Los importes se pueden corregir luego en Pendientes.'));
+  const rows = txs.map((tx) => ({ tx, include: true }));
+  for (const row of rows) {
+    const checkbox = h('input', { type: 'checkbox', checked: '', class: 'chk' });
+    checkbox.addEventListener('change', () => { row.include = checkbox.checked; });
+    reviewCard.appendChild(h('div', { class: 'tx-row' }, [
+      checkbox,
+      h('div', { class: 'tx-main' }, [
+        h('span', { class: 'tx-concept' }, row.tx.concept || '(sin detalle)'),
+        h('span', { class: 'tx-sub' },
+          `${core.fmtDateEs(row.tx.date)} · ${row.tx.category || 'sin categoría'}${row.tx.isInternal ? ' · traspaso interno' : ''}`),
+      ]),
+      h('span', { class: 'tx-amount ' + (row.tx.amount >= 0 ? 'pos' : 'neg') }, core.signEur(row.tx.amount) + ' €'),
+    ]));
+  }
+  area.appendChild(reviewCard);
+
+  const saveBtn = h('button', { class: 'btn primary' }, '💾 Guardar movimientos');
+  saveBtn.addEventListener('click', async () => {
+    const toSave = rows.filter((r) => r.include).map((r) => ({ ...r.tx }));
+    if (!toSave.length) { toast('No hay movimientos marcados', false); return; }
+    const { inserted, skipped } = await store.saveTransactions(account.id, toSave, sourceName || 'import');
+    await runPostImport();
+    area.appendChild(h('div', { class: 'ok' },
+      `Guardados ${inserted} en '${account.name}'. Omitidos ${skipped} duplicados (misma huella).`));
+    saveBtn.disabled = true;
+    toast(`Guardados ${inserted} movimientos`);
+    VIEW = 'panel'; buildNav(); render();
+  });
+  area.appendChild(h('div', { class: 'btn-row' }, [saveBtn]));
+}
+
+// Post-importacion: etiquetas + parejas claras automaticas.
+async function runPostImport() {
+  let txs = await store.listTransactions();
+  const changed = core.detectLabelBased(txs, await store.getAll('labels'));
+  for (const txObj of changed) await store.updateTransaction(txObj.id, { isInternal: txObj.isInternal });
+  txs = await store.listTransactions();
+  const { clear } = core.findPairCandidates(txs, await store.getAll('decisions'));
+  for (const [out, inn] of clear) {
+    await store.updateTransaction(out.id, { isPaired: true });
+    await store.updateTransaction(inn.id, { isPaired: true });
+    await store.put('decisions', { id: `${out.id}|${inn.id}`, txOutId: out.id, txInId: inn.id, decision: 'pair' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Vista: Pendientes (categorizacion)
+// ---------------------------------------------------------------------------
+
+async function renderPendientes(main) {
+  const categories = await store.getAll('categories');
+  const allTxs = await store.listTransactions();
+  const accounts = await store.listAccounts();
+  const pending = allTxs.filter((t) => !t.category && !t.isInternal && !t.isPaired);
+  title(main, '🏷️ Pendientes de clasificar',
+    pending.length ? `${pending.length} movimientos sin categoría. La palabra clave se guarda como regla.` : '');
+
+  if (!pending.length) {
+    main.appendChild(card('', h('p', {}, 'Todo categorizado. 🎉')));
+    return;
+  }
+  for (const txObj of pending.slice(0, 50)) {
+    const account = accounts.find((a) => a.id === txObj.accountId);
+    const sel = h('select', { class: 'select' },
+      categories.filter((c) => c.kind === (txObj.amount >= 0 ? 'ingreso' : 'gasto'))
+        .map((c) => h('option', { value: c.name }, c.name)));
+    const kw = h('input', { class: 'input', placeholder: 'Regla: palabra clave (opcional)' });
+    const btn = h('button', { class: 'btn' }, 'Guardar');
+    btn.addEventListener('click', async () => {
+      const category = sel.value;
+      const catInfo = categories.find((c) => c.name === category);
+      await store.updateTransaction(txObj.id, { category, isFixed: catInfo ? catInfo.isFixed : null });
+      if (kw.value.trim()) {
+        const rules = await store.getAll('rules');
+        await store.put('rules', {
+          id: rules.reduce((m, r) => Math.max(m, r.id), 0) + 1,
+          keyword: kw.value.trim(), field: 'all', category,
+          kind: catInfo ? catInfo.kind : 'gasto', isFixed: catInfo ? catInfo.isFixed : null,
+          priority: 50,
+        });
+      }
+      toast('Clasificado');
+      render();
+    });
+    main.appendChild(card('', [
+      h('div', { class: 'tx-row' }, [
+        h('div', { class: 'tx-main' }, [
+          h('span', { class: 'tx-concept' }, txObj.concept || txObj.detail || '(sin detalle)'),
+          h('span', { class: 'tx-sub' }, `${core.fmtDateEs(txObj.date)} · ${account ? account.name : ''}`),
+        ]),
+        h('span', { class: 'tx-amount ' + (txObj.amount >= 0 ? 'pos' : 'neg') }, core.signEur(txObj.amount) + ' €'),
+      ]),
+      h('div', { class: 'form' }, [sel, kw, btn]),
+    ]));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Vista: Traspasos
+// ---------------------------------------------------------------------------
+
+async function renderTraspasos(main) {
+  title(main, '🔁 Traspasos internos',
+    'Excluidos de ingresos y gastos. Emparejamiento: importe opuesto entre cuentas propias con ≤ 3 días.');
+
+  const txs = await store.listTransactions();
+  const { clear, ambiguous } = core.findPairCandidates(txs, await store.getAll('decisions'));
+
+  const pairsCard = card('', h('h2', {}, 'Emparejamiento entre cuentas'));
+  if (clear.length) {
+    pairsCard.appendChild(h('p', {}, `${clear.length} pareja(s) clara(s) pendientes de aplicar:`));
+    for (const [out, inn] of clear) {
+      pairsCard.appendChild(h('div', { class: 'tx-row' }, [
+        h('div', { class: 'tx-main' }, [
+          h('span', { class: 'tx-concept' },
+            `${core.fmtDateEs(out.date)} ${core.signEur(out.amount)} € ↔ ${core.fmtDateEs(inn.date)} ${core.signEur(inn.amount)} €`),
+          h('span', { class: 'tx-sub' }, `${out.accountId} ↔ ${inn.accountId}`),
+        ]),
+      ]));
+    }
+    const applyBtn = h('button', { class: 'btn primary' }, '✅ Aplicar parejas');
+    applyBtn.addEventListener('click', async () => {
+      for (const [out, inn] of clear) {
+        await store.updateTransaction(out.id, { isPaired: true });
+        await store.updateTransaction(inn.id, { isPaired: true });
+        await store.put('decisions', { id: `${out.id}|${inn.id}`, txOutId: out.id, txInId: inn.id, decision: 'pair' });
+      }
+      toast('Parejas aplicadas');
+      render();
+    });
+    pairsCard.appendChild(applyBtn);
+  }
+  for (const options of ambiguous) {
+    const [out0, inn0] = options[0];
+    const sel = h('select', { class: 'select' }, options.map(([o, i]) =>
+      h('option', { value: `${o.id}|${i.id}` },
+        `${core.fmtDateEs(o.date)} ${core.signEur(o.amount)} ↔ ${core.fmtDateEs(i.date)} ${core.signEur(i.amount)}`)));
+    pairsCard.appendChild(h('p', { class: 'warn' }, 'Caso dudoso: elige la pareja correcta.'));
+    pairsCard.appendChild(sel);
+    const b1 = h('button', { class: 'btn primary' }, 'Emparejar');
+    const b2 = h('button', { class: 'btn ghost' }, 'No es traspaso');
+    b1.addEventListener('click', async () => {
+      const [oid, iid] = sel.value.split('|').map(Number);
+      await store.updateTransaction(oid, { isPaired: true });
+      await store.updateTransaction(iid, { isPaired: true });
+      await store.put('decisions', { id: `${oid}|${iid}`, txOutId: oid, txInId: iid, decision: 'pair' });
+      render();
+    });
+    b2.addEventListener('click', async () => {
+      const [oid, iid] = sel.value.split('|').map(Number);
+      await store.put('decisions', { id: `${oid}|${iid}`, txOutId: oid, txInId: iid, decision: 'not_pair' });
+      render();
+    });
+    pairsCard.appendChild(h('div', { class: 'btn-row' }, [b1, b2]));
+  }
+  if (!clear.length && !ambiguous.length) {
+    pairsCard.appendChild(h('p', {}, 'No hay parejas pendientes de revisión. ✅'));
+  }
+  main.appendChild(pairsCard);
+
+  const paired = txs.filter((t) => t.isPaired);
+  if (paired.length) {
+    const pairedCard = card('', h('h2', {}, `Traspasos emparejados (${paired.length})`));
+    for (const t of paired) {
+      const unpairBtn = h('button', { class: 'btn small ghost' }, 'Desmarcar');
+      unpairBtn.addEventListener('click', async () => {
+        await store.updateTransaction(t.id, { isPaired: false });
+        await store.del('decisions', t.id);
+        render();
+      });
+      pairedCard.appendChild(h('div', { class: 'tx-row' }, [
+        h('div', { class: 'tx-main' }, [
+          h('span', { class: 'tx-concept' }, t.concept || '(sin detalle)'),
+          h('span', { class: 'tx-sub' }, `${core.fmtDateEs(t.date)} · cuenta ${t.accountId}`),
+        ]),
+        h('span', { class: 'tx-amount ' + (t.amount >= 0 ? 'pos' : 'neg') }, core.signEur(t.amount) + ' €'),
+        unpairBtn,
+      ]));
+    }
+    main.appendChild(pairedCard);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Vista: Mas (cuentas, reglas, copia de seguridad)
+// ---------------------------------------------------------------------------
+
+async function renderMas(main) {
+  title(main, '⚙️ Ajustes');
+
+  // Cuentas.
+  const accounts = await store.listAccounts();
+  const accCard = card('', h('h2', {}, 'Cuentas'));
+  for (const a of accounts) {
+    const del = h('button', { class: 'btn small ghost' }, '🗑');
+    del.addEventListener('click', async () => {
+      if (!confirm(`¿Eliminar la cuenta '${a.name}' y sus movimientos?`)) return;
+      for (const t of await store.listTransactionsOfAccount(a.id)) await store.del('transactions', t.id);
+      await store.del('accounts', a.id);
+      render();
+    });
+    accCard.appendChild(h('div', { class: 'tx-row' }, [
+      h('div', { class: 'tx-main' }, [
+        h('span', { class: 'tx-concept' }, a.name),
+        h('span', { class: 'tx-sub' }, `${a.bank} · ${a.type === 'comun' ? 'común' : a.type}${a.holders ? ' · ' + a.holders : ''} · inicial ${core.fmtEur(a.initialBalance)}`),
+      ]),
+      del,
+    ]));
+  }
+  const nName = h('input', { class: 'input', placeholder: 'Nombre' });
+  const nBank = h('input', { class: 'input', placeholder: 'Banco' });
+  const nIban = h('input', { class: 'input', placeholder: 'IBAN (opcional)' });
+  const nType = h('select', { class: 'select' },
+    ['personal', 'comun', 'ahorro'].map((t) => h('option', { value: t }, t === 'comun' ? 'común' : t)));
+  const nInitial = h('input', { class: 'input', type: 'number', placeholder: 'Saldo inicial', value: '0' });
+  const createBtn = h('button', { class: 'btn' }, 'Crear cuenta');
+  createBtn.addEventListener('click', async () => {
+    if (!nName.value.trim()) { toast('El nombre es obligatorio', false); return; }
+    await store.createAccount({
+      name: nName.value.trim(), bank: nBank.value.trim() || '-', iban: nIban.value.trim() || null,
+      type: nType.value, initialBalance: parseFloat(nInitial.value) || 0,
+    });
+    toast('Cuenta creada');
+    render();
+  });
+  accCard.appendChild(h('div', { class: 'form' }, [nName, nBank, nIban, nType, nInitial, createBtn]));
+  main.appendChild(accCard);
+
+  // Copia de seguridad.
+  const backupCard = card('', h('h2', {}, 'Copia de seguridad'),
+    h('p', { class: 'hint' }, 'Los datos viven solo en este navegador: exporta copias de vez en cuando.'));
+  const exportBtn = h('button', { class: 'btn primary' }, '⬇️ Exportar copia (JSON)');
+  exportBtn.addEventListener('click', async () => {
+    const data = await store.exportBackup();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = h('a', { href: URL.createObjectURL(blob),
+      download: `finanzas-copia-${new Date().toISOString().slice(0, 10)}.json` });
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('Copia exportada');
+  });
+  const importInput = h('input', { type: 'file', accept: '.json', class: 'file-input' });
+  importInput.addEventListener('change', async () => {
+    if (!importInput.files[0]) return;
+    try {
+      await store.importBackup(JSON.parse(await importInput.files[0].text()));
+      toast('Copia restaurada');
+      render();
+    } catch (err) {
+      toast('Copia no valida: ' + err.message, false);
+    }
+  });
+  backupCard.appendChild(h('div', { class: 'btn-row' }, [exportBtn, importInput]));
+  const lastDays = await store.daysSinceLastBackup();
+  backupCard.appendChild(h('p', { class: 'hint' }, lastDays == null
+    ? 'Nunca has exportado una copia.'
+    : `Última copia: hace ${lastDays} día${lastDays === 1 ? '' : 's'}.`));
+  main.appendChild(backupCard);
+
+  // Almacenamiento persistente.
+  const status = await store.persistentStorageStatus();
+  const storageCard = card('', h('h2', {}, 'Almacenamiento'));
+  if (!status.supported) {
+    storageCard.appendChild(h('p', { class: 'hint' },
+      'Este navegador no soporta almacenamiento persistente.'));
+  } else {
+    storageCard.appendChild(h('p', {}, status.persisted
+      ? '✅ Almacenamiento persistente concedido: el navegador no borrará los datos por falta de espacio.'
+      : '⚠️ Almacenamiento persistente NO concedido: el navegador podría borrar los datos si necesita espacio.'));
+    if (status.usage != null && status.quota) {
+      storageCard.appendChild(h('p', { class: 'hint' },
+        `Uso: ${(status.usage / 1048576).toFixed(1)} MB de ${(status.quota / 1073741824).toFixed(1)} GB disponibles.`));
+    }
+    if (!status.persisted) {
+      const persistBtn = h('button', { class: 'btn' }, 'Solicitar almacenamiento persistente');
+      persistBtn.addEventListener('click', async () => {
+        const granted = await store.requestPersistentStorage();
+        toast(granted ? 'Almacenamiento persistente concedido' : 'El navegador no lo ha concedido ahora', granted);
+        render();
+      });
+      storageCard.appendChild(persistBtn);
+    }
+  }
+  main.appendChild(storageCard);
+
+  // Reglas.
+  const rules = await store.getAll('rules');
+  const rulesCard = card('', h('h2', {}, `Reglas de categorización (${rules.length})`),
+    h('p', { class: 'hint' }, 'Palabra clave (sobre texto en mayúsculas y sin tildes) → categoría.'));
+  for (const r of rules.sort((a, b) => a.priority - b.priority)) {
+    const del = h('button', { class: 'btn small ghost' }, '✕');
+    del.addEventListener('click', async () => { await store.del('rules', r.id); render(); });
+    rulesCard.appendChild(h('div', { class: 'tx-row' }, [
+      h('div', { class: 'tx-main' }, [
+        h('span', { class: 'tx-concept' }, r.keyword),
+        h('span', { class: 'tx-sub' }, `→ ${r.category} (${r.kind})`),
+      ]),
+      del,
+    ]));
+  }
+  main.appendChild(rulesCard);
+
+  // Etiquetas de traspaso (configuracion local: viven solo en este navegador).
+  const labels = await store.getAll('labels');
+  const labelsCard = card('', h('h2', {}, `Etiquetas de traspaso (${labels.length})`),
+    h('p', { class: 'hint' },
+      'Texto buscado en concepto y detalle. "Interno" excluye el movimiento de ingresos y gastos; "Gasto real" lo cuenta. Se guardan solo en este navegador.'));
+  for (const label of labels) {
+    const toggle = h('button', { class: 'btn small' },
+      label.treatment === 'interno' ? 'interno' : 'gasto real');
+    toggle.addEventListener('click', async () => {
+      await store.put('labels', { ...label, treatment: label.treatment === 'interno' ? 'gasto' : 'interno' });
+      await runPostImport();
+      render();
+    });
+    const del = h('button', { class: 'btn small ghost' }, '✕');
+    del.addEventListener('click', async () => {
+      await store.del('labels', label.id);
+      await runPostImport();
+      render();
+    });
+    labelsCard.appendChild(h('div', { class: 'tx-row' }, [
+      h('span', { class: 'tx-concept' }, label.label),
+      toggle, del,
+    ]));
+  }
+  const newLabel = h('input', { class: 'input', placeholder: 'Nueva etiqueta' });
+  const addBtn = h('button', { class: 'btn' }, 'Añadir');
+  addBtn.addEventListener('click', async () => {
+    if (!newLabel.value.trim()) return;
+    await store.put('labels', {
+      id: labels.reduce((m, l) => Math.max(m, l.id), 0) + 1,
+      label: newLabel.value.trim().toUpperCase(), treatment: 'interno', field: 'all',
+    });
+    await runPostImport();
+    render();
+  });
+  labelsCard.appendChild(h('div', { class: 'form' }, [newLabel, addBtn]));
+  main.appendChild(labelsCard);
+}

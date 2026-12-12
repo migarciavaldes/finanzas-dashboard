@@ -1,0 +1,254 @@
+/* UI movil-first: header fijo, contenido con scroll, navegacion inferior. */
+
+:root {
+  --green: #1b5e20;
+  --green-soft: #e8f0e8;
+  --red: #c62828;
+  --text: #222;
+  --muted: #6b6b6b;
+  --card: #ffffff;
+  --bg: #f4f6f4;
+  --border: #e3e6e3;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--green);
+  color: #fff;
+  padding-top: calc(10px + env(safe-area-inset-top));
+}
+.app-title { font-weight: 700; font-size: 16px; }
+.app-badge {
+  font-size: 10px;
+  background: rgba(255, 255, 255, 0.18);
+  padding: 3px 8px;
+  border-radius: 10px;
+}
+
+main {
+  padding: 12px 12px calc(80px + env(safe-area-inset-bottom));
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+h1 { font-size: 20px; margin: 6px 0 2px; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+.subtitle { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
+.hint { color: var(--muted); font-size: 12.5px; margin: 6px 0; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  margin-bottom: 12px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.row { display: flex; gap: 8px; margin-bottom: 10px; }
+.row > * { flex: 1; }
+
+/* KPIs */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.kpi {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kpi-label { font-size: 11.5px; color: var(--muted); }
+.kpi-value { font-size: 17px; font-weight: 700; }
+.delta { font-size: 11px; }
+.delta.pos { color: #2e7d32; }
+.delta.neg { color: var(--red); }
+
+/* Movimientos */
+.tx-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+.tx-row:last-child { border-bottom: none; }
+.tx-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.tx-concept { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tx-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tx-amount { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 13.5px; white-space: nowrap; }
+.tx-amount.pos { color: #2e7d32; }
+.tx-amount.neg { color: var(--red); }
+
+.chip {
+  font-size: 10px;
+  background: var(--green-soft);
+  color: var(--green);
+  padding: 2px 8px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+/* Formularios */
+.form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.input, .select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 15px;
+  background: #fff;
+  color: var(--text);
+}
+.file-input { width: 100%; font-size: 14px; }
+.btn {
+  padding: 11px 14px;
+  border: none;
+  border-radius: 10px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 14.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn.primary { background: var(--green); color: #fff; }
+.btn.ghost { background: transparent; border: 1px solid var(--border); color: var(--muted); }
+.btn.small { padding: 6px 10px; font-size: 12px; }
+.btn:disabled { opacity: 0.5; }
+.btn-row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.btn-row > .file-input { flex: 1; }
+
+/* Alertas */
+.ok {
+  background: #e7f3e7;
+  border: 1px solid #bcd9bc;
+  color: #1b5e20;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.warn {
+  background: #fff6e5;
+  border: 1px solid #ecd9b0;
+  color: #7a5a00;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.warn.small { font-size: 12px; padding: 7px 10px; }
+.error {
+  background: #fdecea;
+  border: 1px solid #f2b8b5;
+  color: #8c1d18;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+
+/* Graficos */
+.chart-legend {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chart-legend .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  margin-right: 6px;
+  vertical-align: baseline;
+}
+
+/* Toast */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(76px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  background: #222;
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 20px;
+  font-size: 13px;
+  z-index: 50;
+  max-width: 90vw;
+}
+.toast.ok { background: #1b5e20; }
+.toast.err { background: #8c1d18; }
+
+/* Navegacion inferior */
+.bottom-nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  background: #fff;
+  border-top: 1px solid var(--border);
+  padding-bottom: env(safe-area-inset-bottom);
+  z-index: 20;
+}
+.tab {
+  flex: 1;
+  background: none;
+  border: none;
+  padding: 7px 0 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.tab-icon { font-size: 19px; }
+.tab.active { color: var(--green); font-weight: 700; }
+
+/* Banners globales: version nueva y copia de seguridad */
+.update-banner, .backup-banner {
+  position: sticky;
+  top: calc(40px + env(safe-area-inset-top));
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+}
+.update-banner { background: #1565c0; color: #fff; }
+.backup-banner { background: #fff6e5; color: #7a5a00; border-bottom: 1px solid #ecd9b0; }
+.update-banner .btn { background: #fff; color: #1565c0; }

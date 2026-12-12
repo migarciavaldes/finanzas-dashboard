@@ -1,0 +1,16 @@
+# Nunca subir datos bancarios reales ni bases de datos locales
+*.db
+data/
+extractos/
+*.xlsx
+*.csv
+*.pdf
+backups/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Streamlit
+.streamlit/secrets.toml
