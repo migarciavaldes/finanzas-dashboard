@@ -288,26 +288,44 @@ async function renderImport(main) {
   title(main, '📥 Importar extractos',
     'BBVA: Excel hoja "Informe BBVA". CaixaBank: CSV ";". Del más reciente al más antiguo: se ordenan al importar.');
 
-  const input = h('input', { type: 'file', accept: '.xlsx,.xls,.csv', class: 'file-input' });
+  const input = h('input', { type: 'file', accept: '.xlsx,.xls,.csv,.txt', class: 'file-input' });
   const area = h('div', {});
   main.appendChild(card('', input, area));
   input.addEventListener('change', () => {
-    if (input.files[0]) handleFile(input.files[0], area);
+    if (input.files[0]) {
+      handleFile(input.files[0], area).catch((err) => {
+        area.innerHTML = '';
+        area.appendChild(h('div', { class: 'error' },
+          `No se pudo leer el fichero: ${err.message}`));
+      });
+      input.value = '';
+    }
   });
+}
+
+// Texto con la codificacion correcta: UTF-8; si hay caracteres rotos
+// (CaixaBank a veces exporta en ISO-8859-1), se reintenta en latin-1.
+function decodeTextSmart(bytes) {
+  const utf8 = new TextDecoder('utf-8').decode(bytes);
+  if (!utf8.includes('\uFFFD')) return utf8;
+  try { return new TextDecoder('iso-8859-1').decode(bytes); } catch { return utf8; }
 }
 
 async function handleFile(file, area) {
   area.innerHTML = '';
-  area.appendChild(h('p', { class: 'hint' }, 'Leyendo ' + file.name + '…'));
+  area.appendChild(h('p', { class: 'hint' },
+    `Leyendo ${file.name} (${(file.size / 1024).toFixed(1)} KB)…`));
   try {
     let parsed;
-    if (/\.csv$/i.test(file.name)) {
-      parsed = core.parseCaixaBank(await file.text());
-    } else if (/\.xlsx?$/i.test(file.name)) {
-      const rows = await readSheetRows(await file.arrayBuffer(), 'Informe BBVA');
+    // Tipo por contenido, no por extension: XLSX empieza por 'PK' (zip);
+    // todo lo demas se prueba como CSV de CaixaBank.
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const isXlsx = bytes.length > 1 && bytes[0] === 0x50 && bytes[1] === 0x4B;
+    if (isXlsx) {
+      const rows = await readSheetRows(bytes.buffer, 'Informe BBVA');
       parsed = core.parseBBVARows(rows);
     } else {
-      throw new Error('Formato no soportado. Usa .xlsx (BBVA) o .csv (CaixaBank).');
+      parsed = core.parseCaixaBank(decodeTextSmart(bytes));
     }
     const { txs, meta, warnings } = parsed;
     area.innerHTML = '';

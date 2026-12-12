@@ -342,8 +342,9 @@ export function parseCaixaBank(text) {
     }
   }
   if (headerIndex < 0) {
+    const primera = (lines.find((l) => l.trim()) || '').slice(0, 80);
     throw new Error("No se encontro la cabecera de datos 'Concepto;Fecha;Importe;Saldo'. " +
-      'Comprueba que el fichero es un extracto CSV de CaixaBank.');
+      `Comprueba que el fichero es un extracto CSV de CaixaBank. Primera linea del fichero: "${primera}"`);
   }
 
   // Metadatos: titulares (el segundo ocupa su propia linea sin ';'), IBAN,
