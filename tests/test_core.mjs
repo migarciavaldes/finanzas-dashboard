@@ -18,7 +18,7 @@ import {
   detectLabelBased, findPairCandidates, monthKPIs, monthlySeries,
   expensesByCategoryDetail, balanceEvolution, balanceEvolutionTotal,
   DEFAULT_RULES, parseBBVACard, isBBVACardRows, matchCardReceipts,
-  cardReceiptPairingWarnings, CARD_RECEIPT_CONCEPT, CARD_CATEGORY_MAP_DEFAULTS,
+  cardReceiptPairingWarnings, CARD_RECEIPT_CONCEPT, CARD_CATEGORY_MAP_DEFAULTS, accountEffectiveInitial, liquidityAt,
   normalizeMerchant, cardMerchantSuggestions, commonPrefixLen, DEFAULT_CATEGORY_DEFS,
   categoryKinds, classifyTx, isPendingTx, effectiveFlows, resolveBankCategory,
 } from '../docs/js/core.js';
@@ -377,6 +377,35 @@ test('cardReceiptPairingWarnings: lista recibos y cargos sin pareja', () => {
   assert.equal(warns.length, 1);
   assert.ok(warns[0].includes('25/04/2025'));
   assert.ok(warns[0].includes('tarjeta'));
+});
+
+test('evolucion del saldo: se ancla en el extracto aunque el saldo inicial sea 0', () => {
+  const account = { id: 1, name: 'A', type: 'personal', initialBalance: 0, isCardAccount: false };
+  const txs = [
+    tx({ id: 1, accountId: 1, date: '2025-05-01', amount: -100, balance: 900 }),
+    tx({ id: 2, accountId: 1, date: '2025-05-02', amount: -50, balance: 850 }),
+    tx({ id: 3, accountId: 1, date: '2025-05-03', amount: 20, balance: 870 }),
+  ];
+  // Saldo inicial real: 1000 (900 - (-100)); la cuenta tiene 0 guardado.
+  const evo = balanceEvolutionTotal(txs, [account]);
+  assert.equal(evo[evo.length - 1].saldo, 870);
+  assert.equal(evo[0].saldo, 900);
+  assert.equal(accountEffectiveInitial(txs, account), 1000);
+  // La liquidez usa el saldo del extracto, igual que la grafica.
+  assert.equal(liquidityAt(txs, [account], '2025-05'), 870);
+  // Antes del primer movimiento: saldo inicial efectivo, no el guardado.
+  assert.equal(liquidityAt(txs, [account], '2025-04'), 1000);
+});
+
+test('evolucion del saldo sin saldos en el extracto: usa el saldo inicial', () => {
+  const account = { id: 1, name: 'A', type: 'tarjeta', initialBalance: 0, isCardAccount: true };
+  const txs = [
+    tx({ id: 1, accountId: 1, date: '2025-05-01', amount: -30, balance: null }),
+    tx({ id: 2, accountId: 1, date: '2025-05-02', amount: -12, balance: null }),
+  ];
+  const evo = balanceEvolutionTotal(txs, [account]);
+  assert.equal(evo[evo.length - 1].saldo, -42);
+  assert.equal(accountEffectiveInitial(txs, account), 0);
 });
 
 test('isReturn: el abono resta del gasto, no suma al ingreso', () => {

@@ -1035,7 +1035,9 @@ export function cardChargeWarnings(txs, accounts) {
   return [];
 }
 
-/** Liquidez total a final de mes: ultimo saldo conocido de cada cuenta. */
+/** Liquidez total a final de mes: ultimo saldo conocido de cada cuenta (del
+ * extracto); si la cuenta aun no tiene movimientos con saldo, su saldo
+ * inicial efectivo. */
 export function liquidityAt(txs, accounts, endMonth) {
   const endIso = endMonth + '-31';
   let total = 0;
@@ -1045,10 +1047,10 @@ export function liquidityAt(txs, accounts, endMonth) {
       const latest = subset.reduce((a, b) => (a.date > b.date ? a : b));
       total += latest.balance;
     } else {
-      total += account.initialBalance || 0;
+      total += accountEffectiveInitial(txs, account);
     }
   }
-  return total;
+  return Math.round(total * 100) / 100;
 }
 
 /** Gasto mensual medio de los ultimos `months` meses (excluido el mes final).
@@ -1157,44 +1159,73 @@ export function expensesByCategoryDetail(flows, month, kinds = new Map()) {
     .sort((a, b) => b.gasto - a.gasto);
 }
 
-/** Evolucion del saldo: puntos [{date, cuenta, saldo}] por cuenta. */
+/** Saldo inicial EFECTIVO de una cuenta: el saldo ANTES del primer movimiento
+ * que trae saldo del extracto (es la referencia fiable); si el extracto no
+ * trae saldos (tarjeta), el saldo inicial guardado. */
+export function accountEffectiveInitial(txs, account) {
+  const withBalance = txs
+    .filter((t) => t.accountId === account.id && t.balance != null)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.id || 0) - (b.id || 0)));
+  if (!withBalance.length) return account.initialBalance || 0;
+  const first = withBalance[0];
+  return Math.round((first.balance - first.amount) * 100) / 100;
+}
+
+const r2 = (v) => Math.round(v * 100) / 100;
+
+/** Evolucion del saldo: puntos [{date, cuenta, saldo}] por cuenta. El saldo
+ * se ANCLA en los saldos reales del extracto (balance de cada movimiento)
+ * cuando existen; entre ellos y despues del ultimo se interpola con los
+ * importes. Asi la grafica cuadra siempre con el extracto, aunque el saldo
+ * inicial guardado de la cuenta sea incorrecto. */
 export function balanceEvolution(allTxs, accounts) {
   const points = [];
   for (const account of accounts) {
-    const subset = allTxs.filter((t) => t.accountId === account.id).sort((a, b) => (a.date < b.date ? -1 : 1));
-    let running = account.initialBalance || 0;
+    const subset = allTxs
+      .filter((t) => t.accountId === account.id)
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.id || 0) - (b.id || 0)));
+    let running = accountEffectiveInitial(allTxs, account);
     for (const tx of subset) {
       running += tx.amount;
-      points.push({ date: tx.date, cuenta: account.name, saldo: running });
+      if (tx.balance != null) running = tx.balance; // el extracto manda
+      points.push({ date: tx.date, cuenta: account.name, saldo: r2(running) });
     }
   }
   return points;
 }
 
 /** Evolucion del saldo TOTAL: en cada fecha, la suma del ultimo saldo conocido
- * de cada cuenta (las que aun no se mueven contribuyen con su saldo inicial). */
+ * de cada cuenta (las que aun no se mueven contribuyen con su saldo inicial
+ * efectivo). Los saldos del extracto anclan la serie de cada cuenta. */
 export function balanceEvolutionTotal(allTxs, accounts) {
-  const byAccount = new Map();
-  for (const account of accounts) {
-    const subset = allTxs.filter((t) => t.accountId === account.id).sort((a, b) => (a.date < b.date ? -1 : 1));
-    byAccount.set(account.id, { initial: account.initialBalance || 0, moves: subset });
-  }
+  const byAccount = accounts.map((account) => {
+    const moves = allTxs
+      .filter((t) => t.accountId === account.id)
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.id || 0) - (b.id || 0)));
+    return {
+      id: account.id,
+      initial: accountEffectiveInitial(allTxs, account),
+      moves,
+    };
+  });
   const dates = [...new Set(allTxs.map((t) => t.date))].sort();
   const out = [];
-  let last = new Map([...byAccount.entries()].map(([id, a]) => [id, a.initial]));
+  const current = new Map(byAccount.map(({ id, initial }) => [id, initial]));
   let prevTotal = null;
   for (const date of dates) {
     let changed = false;
-    for (const [id, a] of byAccount) {
-      const moves = a.moves.filter((t) => t.date === date);
-      if (moves.length) {
-        last.set(id, a.initial + moves.reduce((s, t) => s + t.amount, 0)
-          // importa el orden intradia: recorre todas las anteriores tambien
-          + a.moves.filter((t) => t.date < date).reduce((s, t) => s + t.amount, 0));
-        changed = true;
+    for (const { id, moves } of byAccount) {
+      const todays = moves.filter((t) => t.date === date);
+      if (!todays.length) continue;
+      let acc = current.get(id);
+      for (const tx of todays) {
+        acc += tx.amount;
+        if (tx.balance != null) acc = tx.balance; // el extracto manda
       }
+      current.set(id, acc);
+      changed = true;
     }
-    const total = [...last.values()].reduce((s, v) => s + v, 0);
+    const total = r2([...current.values()].reduce((s, v) => s + v, 0));
     if (changed || prevTotal === null || total !== prevTotal) {
       out.push({ date, saldo: total });
       prevTotal = total;

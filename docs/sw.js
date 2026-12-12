@@ -4,7 +4,7 @@
 
 'use strict';
 
-const CACHE_VERSION = 'v11';
+const CACHE_VERSION = 'v12';
 const APP_SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/core.js', './js/xlsx.js', './js/store.js', './js/charts.js',

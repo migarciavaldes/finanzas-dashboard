@@ -438,12 +438,18 @@ async function handleFile(file, area) {
       let account;
       if (accSel.value === '__new__') {
         if (!nameIn.value.trim()) { toast('El nombre es obligatorio', false); return; }
+        // Saldo inicial que necesita la cuenta para cuadrar con el extracto:
+        // saldo del primer movimiento con saldo menos su importe.
+        const first = txs.find((t) => t.balance != null);
+        const initial = first ? Math.round((first.balance - first.amount) * 100) / 100 : 0;
         account = await store.createAccount({
           name: nameIn.value.trim(), bank: meta.banco,
           iban: meta.iban || null, type: typeSel.value,
           holders: holdersIn.value.trim(),
+          initialBalance: initial,
         });
-        toast(`Cuenta '${account.name}' creada`);
+        toast(`Cuenta '${account.name}' creada` +
+          (first ? ` con saldo inicial ${core.fmtEur(initial)}` : ''));
       } else {
         account = accounts.find((a) => String(a.id) === accSel.value);
         if (account && !account.iban && meta.iban) {
@@ -534,6 +540,32 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
     summaryCard.appendChild(h('p', {}, lastBal
       ? `Saldo final seg\u00fan extracto: ${core.fmtEur(lastBal.balance)}`
       : 'Este extracto no trae saldo.'));
+    // Saldo inicial que necesita la cuenta para que todo cuadre, con ajuste
+    // a un toque si el guardado no coincide. La grafica de evolucion se ancla
+    // en los saldos del extracto, asi que este valor solo afecta a los meses
+    // anteriores al primer extracto importado.
+    const first = conSaldo.length ? conSaldo[0] : null; // txs van en orden cronologico
+    if (first) {
+      const needed = Math.round((first.balance - first.amount) * 100) / 100;
+      const diff = Math.abs((account.initialBalance || 0) - needed);
+      summaryCard.appendChild(h('p', {},
+        `Saldo inicial necesario para cuadrar: ${core.fmtEur(needed)}` +
+        (diff <= 0.02
+          ? ' \u2713 (ya configurado)'
+          : ` \u2014 la cuenta tiene ${core.fmtEur(account.initialBalance || 0)}`)));
+      if (diff > 0.02) {
+        const fixBtn = h('button', { class: 'btn small' },
+          `Ajustar saldo inicial de '${account.name}' a ${core.fmtEur(needed)}`);
+        fixBtn.addEventListener('click', async () => {
+          await store.put('accounts', { ...account, initialBalance: needed });
+          account.initialBalance = needed;
+          fixBtn.disabled = true;
+          fixBtn.textContent = '\u2705 Saldo inicial ajustado';
+          toast('Saldo inicial actualizado: el saldo cuadrar\u00e1 con el extracto');
+        });
+        summaryCard.appendChild(fixBtn);
+      }
+    }
   }
   area.appendChild(summaryCard);
 
@@ -565,6 +597,14 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
     if (!toSave.length) { toast('No hay movimientos marcados', false); return; }
     const { inserted, skipped } = await store.saveTransactions(
       account.id, toSave, sourceName || 'import');
+    // Si la cuenta tenia saldo inicial 0 y el extracto trae saldos, se ajusta
+    // solo para que la evolucion del saldo cuadre con el extracto.
+    const firstBal = toSave.find((t) => t.balance != null);
+    if (firstBal && !(account.initialBalance)) {
+      const needed = Math.round((firstBal.balance - firstBal.amount) * 100) / 100;
+      await store.put('accounts', { ...account, initialBalance: needed });
+      toast(`Saldo inicial de '${account.name}' ajustado a ${core.fmtEur(needed)} para cuadrar`);
+    }
     await runPostImport();
     saveBtn.disabled = true;
     toast(`Guardados ${inserted} movimientos`);
