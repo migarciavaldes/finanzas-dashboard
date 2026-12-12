@@ -79,6 +79,47 @@ Se sirve gratis con **GitHub Pages** desde este mismo repositorio.
   abrir y en ⚙️ Más se muestra si está concedido y el espacio usado.
 - **Recordatorio de copia**: si pasan más de 30 días desde la última
   exportación JSON (o nunca se exportó), la app avisa al abrirla.
+### Configuracion por JSON (sin datos personales en el codigo)
+
+En **Mas -> Importar configuracion** puedes cargar un JSON con tus cuentas y
+etiquetas de traspaso; se fusiona con lo existente sin duplicar y entra en la
+copia de seguridad. Ejemplo con datos ficticios:
+
+```json
+{
+  "cuentas": [
+    { "nombre": "Cuenta personal 1", "banco": "BBVA", "tipo": "personal",
+      "propietario": "Titular A", "formato": "bbva-excel" },
+    { "nombre": "Cuenta personal 2", "banco": "CaixaBank", "tipo": "personal",
+      "propietario": "Titular B", "formato": "caixa-csv",
+      "iban": "ES91 2100 0418 4502 0005 1332" },
+    { "nombre": "Cuenta comun", "banco": "CaixaBank", "tipo": "comun",
+      "propietario": "", "formato": "caixa-csv",
+      "iban": "ES76 2100 1234 5612 3456 7890" },
+    { "nombre": "Tarjeta de credito (BBVA)", "banco": "BBVA", "tipo": "tarjeta",
+      "propietario": "Titular A", "formato": "bbva-tarjeta" }
+  ],
+  "etiquetas_traspaso": [
+    { "texto": "TRASPASO PROPIO", "tratamiento": "interno" },
+    { "texto": "AHORRO MENSUAL", "tratamiento": "interno" }
+  ]
+}
+```
+
+- Las cuentas se emparejan por **IBAN** (o nombre+banco) y se actualizan; las
+  nuevas se crean.
+- En **Mas -> Cuentas** tambien puedes crearlas, editarlas y borrarlas a mano,
+  con propietario y formato (`bbva-excel`, `caixa-csv`, `bbva-tarjeta`).
+- El **Panel** ofrece una vista por propietario (los nombres salen de la
+  configuracion) ademas de Hogar y Comun.
+- Cada importacion se guarda como un **lote**: en **Importar -> Ultimas
+  importaciones** hay un boton **Deshacer** que elimina sus movimientos y los
+  emparejamientos que creo.
+- Antes de confirmar una importacion se muestra un resumen: cuenta, rango de
+  fechas, movimientos nuevos, duplicados que se omitiran y saldo final (o, en
+  la tarjeta, pagos emparejados y sin emparejar, porque ese formato no trae
+  saldo).
+
 - El `.gitignore` excluye `*.db`, `data/`, `extractos/`, `*.xlsx`, `*.csv` y
   `*.pdf`: ningún extracto ni base de datos puede acabar en el repo.
 

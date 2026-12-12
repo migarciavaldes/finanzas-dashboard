@@ -160,19 +160,23 @@ function toast(msg, ok = true) {
 async function renderPanel(main) {
   const accounts = await store.listAccounts();
   const allTxs = await store.listTransactions();
-  title(main, '📊 Panel', 'Hogar · Personal · Común — siempre sin traspasos internos');
+  title(main, '📊 Panel', 'Hogar · propietarios · Común — siempre sin traspasos internos');
 
   if (!allTxs.length) {
     main.appendChild(card('', h('p', {}, 'Todavía no hay movimientos. Importa un extracto en la pestaña 📥 Importar.')));
     return;
   }
 
-  // Selector de vista y mes.
+  // Selector de vista y mes. Los propietarios salen de la configuracion
+  // (campo propietario de las cuentas), nunca del codigo.
   let view = 'Hogar';
+  const owners = [...new Set(accounts.map((a) => a.owner).filter(Boolean))];
   const viewSel = h('select', { class: 'select', onchange: (e) => { view = e.target.value; paint(); } },
-    ['Hogar', 'Personal', 'Común'].map((v) => h('option', { value: v }, v)));
+    ['Hogar', ...owners, 'Común'].map((v) => h('option', { value: v }, v)));
   const monthSel = h('select', { class: 'select', onchange: (e) => { paint(); } });
-  const typeFilter = { Hogar: null, Personal: ['personal', 'tarjeta'], Común: ['comun'] };
+  const accountsForView = (v) => v === 'Hogar' ? accounts
+    : v === 'Común' ? accounts.filter((a) => a.type === 'comun')
+    : accounts.filter((a) => a.owner === v);
   const container = h('div', {});
 
   main.appendChild(h('div', { class: 'row' }, [viewSel, monthSel]));
@@ -182,8 +186,7 @@ async function renderPanel(main) {
 
   async function paint() {
     container.innerHTML = '';
-    const viewAccounts = accounts.filter((a) =>
-      typeFilter[view] == null || typeFilter[view].includes(a.type));
+    const viewAccounts = accountsForView(view);
     const viewIds = new Set(viewAccounts.map((a) => a.id));
     const viewTxs = allTxs.filter((t) => viewIds.has(t.accountId));
     const months = [...new Set(viewTxs.map((t) => t.date.slice(0, 7)))].sort();
@@ -293,6 +296,33 @@ async function renderImport(main) {
   const input = h('input', { type: 'file', accept: '.xlsx,.xls,.csv,.txt', class: 'file-input' });
   const area = h('div', {});
   main.appendChild(card('', input, area));
+
+  // Ultimas importaciones (lotes): cada una se puede deshacer entera.
+  const batches = (await store.getAll('batches')).sort((a, b) => b.id - a.id).slice(0, 5);
+  if (batches.length) {
+    const accountsAll = await store.listAccounts();
+    const bCard = card('', h('h2', {}, 'Últimas importaciones'),
+      h('p', { class: 'hint' }, 'Deshacer elimina los movimientos del lote y los emparejamientos que creó.'));
+    for (const b of batches) {
+      const acc = accountsAll.find((a) => a.id === b.accountId);
+      const undoBtn = h('button', { class: 'btn small ghost' }, '\u21a9 Deshacer');
+      undoBtn.addEventListener('click', async () => {
+        if (!confirm(`\u00bfDeshacer la importaci\u00f3n de '${b.fileName}' (${b.count} movimientos)?`)) return;
+        const n = await store.undoBatch(b.id);
+        toast(`Importaci\u00f3n deshecha: ${n} movimientos eliminados`);
+        render();
+      });
+      bCard.appendChild(h('div', { class: 'tx-row' }, [
+        h('div', { class: 'tx-main' }, [
+          h('span', { class: 'tx-concept' }, `${acc ? acc.name : 'cuenta ' + b.accountId} \u2014 ${b.fileName}`),
+          h('span', { class: 'tx-sub' },
+            `${b.count} movimientos \u00b7 ${new Date(b.importedAt).toLocaleString('es-ES')}`),
+        ]),
+        undoBtn,
+      ]));
+    }
+    main.appendChild(bCard);
+  }
   input.addEventListener('change', () => {
     if (input.files[0]) {
       handleFile(input.files[0], area).catch((err) => {
@@ -351,7 +381,10 @@ async function handleFile(file, area) {
     // automatica (IBAN exacto; tarjeta BBVA para su extracto; si no, la
     // unica cuenta del mismo banco). Muestra la fecha del ultimo movimiento
     // de cada cuenta para ver cuales estan desactualizadas.
-    const accounts = await store.listAccounts();
+    const fileFormat = meta.banco === 'BBVA Tarjeta' ? 'bbva-tarjeta'
+      : meta.banco === 'BBVA' ? 'bbva-excel' : 'caixa-csv';
+    const accounts = (await store.listAccounts()).filter((a) =>
+      a.format === fileFormat || !a.format);
     const normIban = (s) => (s || '').replace(/\s+/g, '').toUpperCase();
     const lastDate = new Map();
     for (const t of await store.listTransactions()) {
@@ -370,7 +403,7 @@ async function handleFile(file, area) {
 
     const accountCard = card('', h('h2', {}, 'Cuenta de destino'),
       h('p', { class: 'hint' },
-        'Asigna este fichero a una de tus cuentas. Si es la primera vez, crea la cuenta aqui.'));
+        `Solo se listan cuentas con formato compatible (${fileFormat}); asigna el fichero o crea la cuenta (se le pondra este formato).`));
     const accSel = h('select', { class: 'select' }, [
       h('option', { value: '__new__' }, '\u2795 Crear cuenta nueva\u2026'),
       ...accounts.map((a) => h('option', { value: String(a.id) },
@@ -453,20 +486,46 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
     }
   }
 
-  // Validacion sin saldo (tarjeta): pagos y recibos sin pareja, probando el
-  // emparejamiento en memoria con lo ya guardado.
-  {
-    const merged = [
-      ...(await store.listTransactions()).map((t) => ({ ...t })),
-      ...txs.map((t) => ({ ...t })),
-    ];
-    for (const [charge, receipt] of core.matchCardReceipts(merged)) {
-      charge.isPaired = true; receipt.isPaired = true;
-    }
-    for (const w of core.cardReceiptPairingWarnings(merged)) {
-      area.appendChild(h('div', { class: 'warn small' }, w));
-    }
+  // Validacion sin saldo (tarjeta): parejas de recibos probadas en memoria
+  // con lo ya guardado; avisos de pagos/recibos sin pareja.
+  const merged = [
+    ...(await store.listTransactions()).map((t) => ({ ...t })),
+    ...txs.map((t) => ({ ...t })),
+  ];
+  for (const [charge, receipt] of core.matchCardReceipts(merged)) {
+    charge.isPaired = true; receipt.isPaired = true;
   }
+  for (const w of core.cardReceiptPairingWarnings(merged)) {
+    area.appendChild(h('div', { class: 'warn small' }, w));
+  }
+
+  // Resumen antes de guardar: cuenta, rango, nuevos y duplicados que se
+  // omitiran, y saldo final (o recibos de tarjeta, que no traen saldo).
+  core.assignFingerprints(account.id, txs);
+  const existingFps = new Set(
+    (await store.listTransactionsOfAccount(account.id)).map((t) => t.fingerprint));
+  const nuevos = txs.filter((t) => !existingFps.has(t.fingerprint)).length;
+  const summaryCard = card('', h('h2', {}, 'Resumen de la importación'));
+  summaryCard.appendChild(h('p', {},
+    `Cuenta: ${account.name} · ${meta.filasLeidas} movimientos · ` +
+    `${core.fmtDateEs(meta.rango[0])} \u2192 ${core.fmtDateEs(meta.rango[1])}`));
+  summaryCard.appendChild(h('p', {},
+    `Nuevos: ${nuevos} \u00b7 Duplicados que se omitir\u00e1n: ${txs.length - nuevos}`));
+  if (meta.banco === 'BBVA Tarjeta') {
+    const reciboTx = (t) => core.normalizeText(t.concept) === core.CARD_RECEIPT_CONCEPT;
+    const recibos = merged.slice(merged.length - txs.length).filter(reciboTx);
+    const emparejados = recibos.filter((t) => t.isPaired).length;
+    summaryCard.appendChild(h('p', {},
+      `Tarjeta (este formato no trae saldo): ${emparejados} pagos emparejados \u00b7 ` +
+      `${recibos.length - emparejados} sin emparejar`));
+  } else {
+    const conSaldo = txs.filter((t) => t.balance != null);
+    const lastBal = conSaldo.length ? conSaldo.reduce((a, b) => (a.date >= b.date ? a : b)) : null;
+    summaryCard.appendChild(h('p', {}, lastBal
+      ? `Saldo final seg\u00fan extracto: ${core.fmtEur(lastBal.balance)}`
+      : 'Este extracto no trae saldo.'));
+  }
+  area.appendChild(summaryCard);
 
   // Revision compacta para movil: cada fila con toggle de inclusion y
   // categoria (solo si no la asigno una regla).
@@ -490,14 +549,13 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
   }
   area.appendChild(reviewCard);
 
-  const saveBtn = h('button', { class: 'btn primary' }, '💾 Guardar movimientos');
+  const saveBtn = h('button', { class: 'btn primary' }, '💾 Confirmar y guardar');
   saveBtn.addEventListener('click', async () => {
     const toSave = rows.filter((r) => r.include).map((r) => ({ ...r.tx }));
     if (!toSave.length) { toast('No hay movimientos marcados', false); return; }
-    const { inserted, skipped } = await store.saveTransactions(account.id, toSave, sourceName || 'import');
+    const { inserted, skipped, batchId } = await store.saveTransactions(
+      account.id, toSave, sourceName || 'import');
     await runPostImport();
-    area.appendChild(h('div', { class: 'ok' },
-      `Guardados ${inserted} en '${account.name}'. Omitidos ${skipped} duplicados (misma huella).`));
     saveBtn.disabled = true;
     toast(`Guardados ${inserted} movimientos`);
     VIEW = 'panel'; buildNav(); render();
@@ -679,43 +737,109 @@ async function renderTraspasos(main) {
 async function renderMas(main) {
   title(main, '⚙️ Ajustes');
 
-  // Cuentas.
+  // Cuentas: crear, editar y borrar. El propietario alimenta las vistas del
+  // Panel; el formato decide con que extractos encaja cada cuenta.
   const accounts = await store.listAccounts();
-  const accCard = card('', h('h2', {}, 'Cuentas'));
+  const FORMATOS = [
+    ['', 'sin formato'], ['bbva-excel', 'BBVA Excel (cuenta)'],
+    ['caixa-csv', 'CaixaBank CSV'], ['bbva-tarjeta', 'BBVA tarjeta'],
+  ];
+  const accCard = card('', h('h2', {}, 'Cuentas'),
+    h('p', { class: 'hint' }, 'El propietario crea su vista en el Panel; el formato filtra las cuentas al importar.'));
   for (const a of accounts) {
-    const del = h('button', { class: 'btn small ghost' }, '🗑');
+    const editBtn = h('button', { class: 'btn small' }, '\u270f\ufe0f');
+    editBtn.addEventListener('click', () => {
+      fillAccountForm(a);
+      accCard.scrollIntoView({ behavior: 'smooth' });
+    });
+    const del = h('button', { class: 'btn small ghost' }, '\ud83d\uddd1');
     del.addEventListener('click', async () => {
-      if (!confirm(`¿Eliminar la cuenta '${a.name}' y sus movimientos?`)) return;
-      for (const t of await store.listTransactionsOfAccount(a.id)) await store.del('transactions', t.id);
-      await store.del('accounts', a.id);
+      if (!confirm(`\u00bfEliminar la cuenta '${a.name}' y todos sus movimientos?`)) return;
+      const n = await store.deleteAccountCascade(a.id);
+      toast(`Cuenta eliminada (${n} movimientos)`);
       render();
     });
     accCard.appendChild(h('div', { class: 'tx-row' }, [
       h('div', { class: 'tx-main' }, [
         h('span', { class: 'tx-concept' }, a.name),
-        h('span', { class: 'tx-sub' }, `${a.bank} · ${a.type === 'comun' ? 'común' : a.type}${a.holders ? ' · ' + a.holders : ''} · inicial ${core.fmtEur(a.initialBalance)}`),
+        h('span', { class: 'tx-sub' },
+          `${a.bank} \u00b7 ${a.type === 'comun' ? 'común' : a.type}` +
+          `${a.owner ? ' \u00b7 ' + a.owner : ''}` +
+          `${a.format ? ' \u00b7 ' + a.format : ''}` +
+          `${a.iban ? ' \u00b7 ****' + a.iban.slice(-4) : ''}` +
+          ` \u00b7 inicial ${core.fmtEur(a.initialBalance)}`),
       ]),
-      del,
+      h('div', { class: 'btn-row' }, [editBtn, del]),
     ]));
   }
+  let editingAccountId = null;
   const nName = h('input', { class: 'input', placeholder: 'Nombre' });
   const nBank = h('input', { class: 'input', placeholder: 'Banco' });
   const nIban = h('input', { class: 'input', placeholder: 'IBAN (opcional)' });
   const nType = h('select', { class: 'select' },
-    ['personal', 'comun', 'ahorro'].map((t) => h('option', { value: t }, t === 'comun' ? 'común' : t)));
+    ['personal', 'comun', 'ahorro', 'tarjeta'].map((t) =>
+      h('option', { value: t }, t === 'comun' ? 'común' : t)));
+  const nOwner = h('input', { class: 'input', placeholder: 'Propietario (para su vista en el Panel)' });
+  const nFormat = h('select', { class: 'select' },
+    FORMATOS.map(([v, label]) => h('option', { value: v }, label)));
   const nInitial = h('input', { class: 'input', type: 'number', placeholder: 'Saldo inicial', value: '0' });
   const createBtn = h('button', { class: 'btn' }, 'Crear cuenta');
+  function fillAccountForm(a) {
+    editingAccountId = a ? a.id : null;
+    nName.value = a ? a.name : '';
+    nBank.value = a ? a.bank : '';
+    nIban.value = a && a.iban ? a.iban : '';
+    nType.value = a ? a.type : 'personal';
+    nOwner.value = a ? (a.owner || '') : '';
+    nFormat.value = a ? (a.format || '') : '';
+    nInitial.value = a ? String(a.initialBalance ?? 0) : '0';
+    createBtn.textContent = a ? 'Guardar cambios' : 'Crear cuenta';
+  }
   createBtn.addEventListener('click', async () => {
     if (!nName.value.trim()) { toast('El nombre es obligatorio', false); return; }
-    await store.createAccount({
-      name: nName.value.trim(), bank: nBank.value.trim() || '-', iban: nIban.value.trim() || null,
-      type: nType.value, initialBalance: parseFloat(nInitial.value) || 0,
-    });
-    toast('Cuenta creada');
+    const fields = {
+      name: nName.value.trim(), bank: nBank.value.trim() || '-',
+      iban: nIban.value.trim() || null, type: nType.value,
+      owner: nOwner.value.trim(), format: nFormat.value,
+      initialBalance: parseFloat(nInitial.value) || 0,
+    };
+    if (editingAccountId != null) {
+      const acc = accounts.find((a) => a.id === editingAccountId);
+      await store.put('accounts', { ...acc, ...fields,
+        isCardAccount: acc.isCardAccount || fields.type === 'tarjeta' });
+      toast('Cuenta actualizada');
+    } else {
+      await store.createAccount({ ...fields,
+        isCardAccount: fields.type === 'tarjeta' });
+      toast('Cuenta creada');
+    }
     render();
   });
-  accCard.appendChild(h('div', { class: 'form' }, [nName, nBank, nIban, nType, nInitial, createBtn]));
+  accCard.appendChild(h('div', { class: 'form' },
+    [nName, nBank, nIban, nType, nOwner, nFormat, nInitial, createBtn]));
   main.appendChild(accCard);
+
+  // Importar configuracion: JSON con cuentas y etiquetas de traspaso.
+  const cfgCard = card('', h('h2', {}, 'Importar configuración'),
+    h('p', { class: 'hint' },
+      'JSON con "cuentas" (nombre, banco, tipo personal/común/ahorro/tarjeta, propietario, formato bbva-excel/caixa-csv/bbva-tarjeta, iban, titulares, saldo_inicial) y "etiquetas_traspaso" (texto, tratamiento interno/gasto). Se fusiona con lo existente sin duplicar.'));
+  const cfgInput = h('input', { type: 'file', accept: '.json,application/json', class: 'file-input' });
+  cfgInput.addEventListener('change', async () => {
+    if (!cfgInput.files[0]) return;
+    try {
+      const config = JSON.parse(await cfgInput.files[0].text());
+      const s = await store.mergeConfiguration(config);
+      await runPostImport();
+      toast(`Configuración: ${s.cuentasCreadas} cuentas creadas, ${s.cuentasActualizadas} actualizadas, ` +
+        `${s.etiquetasAnadidas} etiquetas añadidas, ${s.etiquetasActualizadas} actualizadas`);
+      render();
+    } catch (err) {
+      toast('Configuración no válida: ' + err.message, false);
+    }
+    cfgInput.value = '';
+  });
+  cfgCard.appendChild(cfgInput);
+  main.appendChild(cfgCard);
 
   // Copia de seguridad.
   const backupCard = card('', h('h2', {}, 'Copia de seguridad'),

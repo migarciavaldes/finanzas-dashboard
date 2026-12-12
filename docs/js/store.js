@@ -8,7 +8,7 @@
 'use strict';
 
 const DB_NAME = 'finanzas-hogar';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise = null;
 
@@ -19,7 +19,7 @@ function openDB() {
     request.onupgradeneeded = () => {
       const db = request.result;
       for (const name of ['accounts', 'transactions', 'rules', 'categories',
-        'labels', 'decisions']) {
+        'labels', 'decisions', 'batches']) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
@@ -85,10 +85,11 @@ export async function listAccounts() {
 }
 
 export async function createAccount({ name, bank, iban = null, type = 'personal',
-  holders = '', initialBalance = 0, isCardAccount = false, columnMapping = {} }) {
+  holders = '', initialBalance = 0, isCardAccount = false, columnMapping = {},
+  owner = '', format = '' }) {
   const account = {
     id: await nextId('accounts'), name, bank, iban, type, holders,
-    initialBalance, isCardAccount, columnMapping,
+    initialBalance, isCardAccount, columnMapping, owner, format,
   };
   await put('accounts', account);
   return account;
@@ -133,8 +134,8 @@ export async function listTransactionsOfAccount(accountId) {
   return (await listTransactions()).filter((t) => t.accountId === accountId);
 }
 
-/** Guarda movimientos omitiendo duplicados por huella (por cuenta).
- * Devuelve {inserted, skipped}. */
+/** Guarda movimientos omitiendo duplicados por huella (por cuenta) y crea
+ * un lote de importacion que permite deshacer. Devuelve {inserted, skipped, batchId}. */
 export async function saveTransactions(accountId, txs, sourceFile) {
   const { assignFingerprints } = await import('./core.js');
   assignFingerprints(accountId, txs);
@@ -147,9 +148,59 @@ export async function saveTransactions(accountId, txs, sourceFile) {
     existing.add(t.fingerprint);
     toInsert.push({ ...t, accountId, sourceFile });
   }
+  const batchId = await nextId('batches');
+  await put('batches', {
+    id: batchId, importedAt: new Date().toISOString(),
+    accountId, fileName: sourceFile || 'import', count: toInsert.length,
+  });
   let next = await nextId('transactions');
-  await putMany('transactions', toInsert.map((t) => ({ id: next++, ...t })));
-  return { inserted: toInsert.length, skipped };
+  await putMany('transactions', toInsert.map((t) => ({ id: next++, batchId, ...t })));
+  return { inserted: toInsert.length, skipped, batchId };
+}
+
+/** Deshace una importacion: elimina los movimientos del lote, los
+ * emparejamientos que esos movimientos tenian y el propio lote. */
+export async function undoBatch(batchId) {
+  const batchTxs = (await getAll('transactions')).filter((t) => t.batchId === batchId);
+  const ids = new Set(batchTxs.map((t) => t.id));
+  const decisions = (await getAll('decisions'))
+    .filter((d) => ids.has(d.txOutId) || ids.has(d.txInId));
+  for (const d of decisions) {
+    await del('decisions', d.id);
+    for (const otherId of [d.txOutId, d.txInId]) {
+      if (!ids.has(otherId)) {
+        const other = (await getAll('transactions')).find((t) => t.id === otherId);
+        if (other && other.isPaired) await put('transactions', { ...other, isPaired: false });
+      }
+    }
+  }
+  for (const t of batchTxs) await del('transactions', t.id);
+  await del('batches', batchId);
+  return batchTxs.length;
+}
+
+/** Elimina una cuenta y todo lo que depende de ella (movimientos, lotes,
+ * decisiones y marcas de pareja de sus contrapartes). */
+export async function deleteAccountCascade(accountId) {
+  const accountTxs = (await getAll('transactions')).filter((t) => t.accountId === accountId);
+  const ids = new Set(accountTxs.map((t) => t.id));
+  const decisions = (await getAll('decisions'))
+    .filter((d) => ids.has(d.txOutId) || ids.has(d.txInId));
+  for (const d of decisions) {
+    await del('decisions', d.id);
+    for (const otherId of [d.txOutId, d.txInId]) {
+      if (!ids.has(otherId)) {
+        const other = (await getAll('transactions')).find((t) => t.id === otherId);
+        if (other && other.isPaired) await put('transactions', { ...other, isPaired: false });
+      }
+    }
+  }
+  for (const t of accountTxs) await del('transactions', t.id);
+  for (const b of (await getAll('batches')).filter((x) => x.accountId === accountId)) {
+    await del('batches', b.id);
+  }
+  await del('accounts', accountId);
+  return accountTxs.length;
 }
 
 export async function updateTransaction(id, fields) {
@@ -171,10 +222,12 @@ export async function setMeta(key, value) {
 
 /** Exporta todo a un objeto JSON serializable y recuerda la fecha. */
 export async function exportBackup() {
-  const data = { version: 1, exportedAt: new Date().toISOString(), stores: {} };
-  for (const name of ['accounts', 'transactions', 'rules', 'categories', 'labels', 'decisions']) {
+  const data = { version: 2, exportedAt: new Date().toISOString(), stores: {} };
+  for (const name of ['accounts', 'transactions', 'rules', 'categories', 'labels',
+    'decisions', 'batches']) {
     data.stores[name] = await getAll(name);
   }
+  data.meta = { cardCategoryMap: await getMeta('cardCategoryMap') };
   await setMeta('lastExportAt', data.exportedAt);
   return data;
 }
@@ -189,10 +242,78 @@ export async function daysSinceLastBackup() {
 /** Importa una copia de seguridad: reemplaza el contenido de los almacenes. */
 export async function importBackup(data) {
   if (!data || !data.stores) throw new Error('Copia de seguridad no valida.');
-  for (const name of ['accounts', 'transactions', 'rules', 'categories', 'labels', 'decisions']) {
+  for (const name of ['accounts', 'transactions', 'rules', 'categories', 'labels',
+    'decisions', 'batches']) {
     await clear(name);
     await putMany(name, data.stores[name] || []);
   }
+  if (data.meta && data.meta.cardCategoryMap) {
+    await setMeta('cardCategoryMap', data.meta.cardCategoryMap);
+  }
+}
+
+// --- Configuracion (Ajustes -> Importar configuracion) -----------------------
+
+/**
+ * Fusiona una configuracion {cuentas, etiquetas_traspaso} con lo existente,
+ * sin duplicar: las cuentas se emparejan por IBAN (normalizado) o por
+ * nombre+banco (se actualizan); las etiquetas por texto (se actualiza el
+ * tratamiento). Devuelve un resumen {cuentasCreadas, cuentasActualizadas,
+ * etiquetasAnadidas, etiquetasActualizadas}.
+ */
+export async function mergeConfiguration(config) {
+  if (!config || typeof config !== 'object') throw new Error('Configuracion no valida.');
+  const normIban = (s) => (s || '').replace(/\s+/g, '').toUpperCase();
+  const summary = { cuentasCreadas: 0, cuentasActualizadas: 0, etiquetasAnadidas: 0, etiquetasActualizadas: 0 };
+
+  for (const c of config.cuentas || []) {
+    if (!c || !c.nombre) continue;
+    const incoming = {
+      name: String(c.nombre), bank: String(c.banco || '-'),
+      type: ['personal', 'comun', 'ahorro', 'tarjeta'].includes(c.tipo) ? c.tipo : 'personal',
+      owner: String(c.propietario || ''), format: String(c.formato || ''),
+      iban: c.iban ? normIban(c.iban) : null,
+      holders: String(c.titulares || ''),
+      initialBalance: Number(c.saldo_inicial) || 0,
+    };
+    const accounts = await getAll('accounts');
+    const existing = incoming.iban
+      ? accounts.find((a) => normIban(a.iban) === incoming.iban)
+      : accounts.find((a) => a.name.toLowerCase() === incoming.name.toLowerCase() && a.bank === incoming.bank);
+    if (existing) {
+      await put('accounts', { ...existing, ...incoming, id: existing.id, isCardAccount: existing.isCardAccount || incoming.type === 'tarjeta' });
+      summary.cuentasActualizadas++;
+    } else {
+      await createAccount({
+        name: incoming.name, bank: incoming.bank, iban: incoming.iban,
+        type: incoming.type, holders: incoming.holders,
+        initialBalance: incoming.initialBalance,
+        owner: incoming.owner, format: incoming.format,
+        isCardAccount: incoming.type === 'tarjeta',
+      });
+      summary.cuentasCreadas++;
+    }
+  }
+
+  for (const e of config.etiquetas_traspaso || []) {
+    if (!e || !e.texto) continue;
+    const label = String(e.texto).trim().toUpperCase();
+    if (!label) continue;
+    const treatment = e.tratamiento === 'gasto' ? 'gasto' : 'interno';
+    const labels = await getAll('labels');
+    const existing = labels.find((l) => String(l.label).trim().toUpperCase() === label);
+    if (existing) {
+      await put('labels', { ...existing, treatment });
+      summary.etiquetasActualizadas++;
+    } else {
+      await put('labels', {
+        id: labels.reduce((m, l) => Math.max(m, l.id), 0) + 1,
+        label, treatment, field: 'all',
+      });
+      summary.etiquetasAnadidas++;
+    }
+  }
+  return summary;
 }
 
 // --- Almacenamiento persistente ---------------------------------------------
