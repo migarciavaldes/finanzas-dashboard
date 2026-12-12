@@ -235,12 +235,16 @@ async function renderPanel(main) {
       donut.map((d) => d.category + (d.subcategory ? ` / ${d.subcategory}` : '')),
       donut.map((d) => d.gasto));
 
-    // Grafico 3: evolucion del saldo.
+    // Grafico 3: evolucion del saldo (los puntos van como {x: fecha, y: saldo}).
     const g3 = card('', h('h2', {}, 'Evolución del saldo'));
     const g3div = h('div', {});
     g3.appendChild(g3div);
     container.appendChild(g3);
-    lineChart(g3div, [{ name: 'Total', points: core.balanceEvolutionTotal(viewTxs, viewAccounts) }]);
+    lineChart(g3div, [{
+      name: 'Total',
+      points: core.balanceEvolutionTotal(viewTxs, viewAccounts)
+        .map((p) => ({ x: p.date, y: p.saldo })),
+    }]);
 
     // Ultimos movimientos.
     const list = card('', h('h2', {}, 'Últimos movimientos'));
