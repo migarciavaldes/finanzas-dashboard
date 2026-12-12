@@ -295,6 +295,157 @@ export function sortTxs(txs) {
 }
 
 // ---------------------------------------------------------------------------
+// Importador tarjeta BBVA (Excel 'Informe BBVA' sin saldo ni fecha valor)
+// ---------------------------------------------------------------------------
+
+export const CARD_RECEIPT_CONCEPT = 'RECIBO MES ANTERIOR';
+
+/** Categorias que asigna BBVA en la tarjeta -> categoria propia sugerida.
+ * Editable en Ajustes (se guarda en IndexedDB); las reglas tienen prioridad. */
+export const CARD_CATEGORY_MAP_DEFAULTS = {
+  'Ocio': 'Ocio',
+  'Compras': 'Otros gastos',
+  'Transporte': 'Transporte',
+  'Hogar': 'Vivienda',
+  'Viajes': 'Ocio',
+  'Salud y belleza': 'Salud',
+  'Efectivo y servicios bancarios': 'Comisiones',
+  'Asociaciones y organizaciones': 'Otros gastos',
+  'Otros ingresos': 'Otros ingresos',
+};
+
+function cardHeaderNames(rows) {
+  return rows.map((row) => row.map((c) => normalizeText(cellText(c))));
+}
+
+/** True si las filas corresponden al extracto de la tarjeta: cabecera con
+ * 'Fecha' y 'Concepto' pero SIN 'Fecha valor' ni saldo. */
+export function isBBVACardRows(rows) {
+  for (const names of cardHeaderNames(rows)) {
+    if (names.includes('FECHA') && names.includes('CONCEPTO') &&
+        !names.includes('FECHA VALOR')) return true;
+  }
+  return false;
+}
+
+/**
+ * Parsea el Excel de la tarjeta BBVA (hoja 'Informe BBVA'). Cabecera: la fila
+ * con 'Fecha' y 'Concepto'. Columnas: Fecha, Concepto, Movimiento, Importe,
+ * Divisa. 'Movimiento' es la categoria que asigna BBVA (categoria_banco).
+ * Importe negativo = compra; positivo = abono (devolucion o pago de tarjeta).
+ */
+export function parseBBVACard(rows) {
+  const headerRow = cardHeaderNames(rows).findIndex((names) =>
+    names.includes('FECHA') && names.includes('CONCEPTO') && !names.includes('FECHA VALOR'));
+  if (headerRow < 0) {
+    throw new Error("No se encontro la cabecera de la tarjeta: ninguna fila contiene 'Fecha' y 'Concepto' (sin 'Fecha valor').");
+  }
+  const header = rows[headerRow].map((c) => normalizeText(cellText(c)));
+  const col = (name) => header.indexOf(name);
+  const missing = ['FECHA', 'CONCEPTO', 'IMPORTE'].filter((n) => col(n) < 0);
+  if (missing.length) {
+    throw new Error('Faltan columnas en la cabecera de la tarjeta: ' + missing.join(', '));
+  }
+  const cellAt = (row, name) => {
+    const idx = col(name);
+    return idx >= 0 && idx < row.length ? row[idx] : null;
+  };
+
+  const txs = [];
+  const warnings = [];
+  for (let pos = headerRow + 1; pos < rows.length; pos++) {
+    const row = rows[pos];
+    if (!row || row.every((c) => cellText(c) === '')) continue;
+    let date = parseDateEs(cellText(cellAt(row, 'FECHA')));
+    if (!date && cellAt(row, 'FECHA') && cellAt(row, 'FECHA').t === 'n') {
+      date = excelSerialToISO(cellAt(row, 'FECHA').v);
+    }
+    if (!date) {
+      const importeCell = cellAt(row, 'IMPORTE');
+      if (importeCell && String(cellText(importeCell)).trim() !== '') {
+        warnings.push(`Fila ${pos + 1}: tiene importe pero fecha ilegible; se ha ignorado.`);
+      }
+      continue;
+    }
+    let amount;
+    try { amount = parseAmountEs(cellText(cellAt(row, 'IMPORTE'))); }
+    catch { warnings.push(`Fila ${pos + 1}: importe ilegible, se ha ignorado.`); continue; }
+    const concept = cellText(cellAt(row, 'CONCEPTO')) || '';
+    const catBanco = (cellText(cellAt(row, 'MOVIMIENTO')) || '').trim();
+    const divisa = cellText(cellAt(row, 'DIVISA'));
+    if (divisa && !['EUR', 'EURO', 'EUROS'].includes(normalizeText(divisa))) {
+      warnings.push(`Fila ${pos + 1}: divisa inesperada '${divisa}'.`);
+    }
+    const isReceipt = normalizeText(concept) === CARD_RECEIPT_CONCEPT;
+    txs.push({
+      date, valueDate: null, concept, detail: '', amount, balance: null,
+      category: null, subcategory: null, isFixed: null,
+      isInternal: false, isPaired: false, isCardCharge: false,
+      isReturn: amount > 0 && !isReceipt,
+      categoria_banco: catBanco || null,
+    });
+  }
+  if (!txs.length) throw new Error('No se encontro ningun movimiento bajo la cabecera de la tarjeta.');
+  sortTxs(txs);
+  return {
+    txs, warnings,
+    meta: {
+      banco: 'BBVA Tarjeta', filasLeidas: txs.length,
+      rango: [txs[0].date, txs[txs.length - 1].date],
+    },
+  };
+}
+
+/**
+ * Parejas pago de tarjeta <-> cargo en la cuenta BBVA: el abono
+ * 'RECIBO MES ANTERIOR' de la tarjeta contra el cargo 'Recibo tarjeta
+ * credito' de BBVA personal, con importe opuesto exacto y hasta 7 dias de
+ * diferencia (a veces cruza fin de ano). Devuelve [[cargo, abono]].
+ */
+export function matchCardReceipts(allTxs) {
+  const charges = allTxs.filter((t) => !t.isPaired && t.amount < 0 &&
+    normalizeText(t.concept).startsWith(CARD_CHARGE_CONCEPT));
+  const receipts = allTxs.filter((t) => !t.isPaired && !t.isInternal && t.amount > 0 &&
+    normalizeText(t.concept).includes(CARD_RECEIPT_CONCEPT));
+  const pairs = [];
+  for (const receipt of receipts) {
+    let best = null, bestDays = 8;
+    for (const charge of charges) {
+      if (Math.abs(Math.abs(charge.amount) - receipt.amount) > AMOUNT_TOLERANCE) continue;
+      const days = Math.abs(daysBetween(charge.date, receipt.date));
+      if (days <= 7 && days < bestDays) { best = charge; bestDays = days; }
+    }
+    if (best) pairs.push([best, receipt]);
+  }
+  return pairs;
+}
+
+/**
+ * Validacion sin saldo para la tarjeta: pagos 'RECIBO MES ANTERIOR' sin
+ * recibo pareja en BBVA y recibos de BBVA sin pareja en la tarjeta (esto
+ * ultimo puede ser normal si el extracto no esta al dia). Llamar tras
+ * aplicar las parejas en memoria.
+ */
+export function cardReceiptPairingWarnings(allTxs) {
+  const msgs = [];
+  for (const t of allTxs) {
+    if (t.isPaired || t.isInternal) continue;
+    if (t.amount > 0 && normalizeText(t.concept).includes(CARD_RECEIPT_CONCEPT)) {
+      msgs.push(`Pago de tarjeta del ${fmtDateEs(t.date)} (${fmtEur(t.amount)}): ` +
+        'no hay recibo pareja en BBVA; se cuenta como traspaso interno de momento.');
+    }
+  }
+  for (const t of allTxs) {
+    if (t.isPaired) continue;
+    if (t.amount < 0 && normalizeText(t.concept).startsWith(CARD_CHARGE_CONCEPT)) {
+      msgs.push(`'Recibo tarjeta credito' del ${fmtDateEs(t.date)} (${fmtEur(t.amount)}): ` +
+        'sin pareja en el extracto de la tarjeta (normal si el extracto de la tarjeta no esta al dia).');
+    }
+  }
+  return msgs;
+}
+
+// ---------------------------------------------------------------------------
 // Importador CaixaBank (CSV ';' UTF-8)
 // ---------------------------------------------------------------------------
 
@@ -521,6 +672,7 @@ export function postprocessCaixaReturns(txs) {
       const days = Math.abs(daysBetween(other.date, tx.date));
       if (days <= 30 && days < bestDays) { best = other; bestDays = days; }
     }
+    tx.isReturn = true; // abono: resta del gasto de su categoria
     if (best && best.category != null) {
       tx.category = best.category;
       tx.subcategory = best.subcategory || null;
@@ -632,6 +784,14 @@ export function transfersMonthTotal(txs) {
 
 export function monthOf(iso) { return iso.slice(0, 7); }
 
+/** Devolucion: abono que resta del gasto de su categoria en vez de contar
+ * como ingreso. Cubre el flag isReturn y las DEVOLUCION COMPRA de CaixaBank
+ * guardadas antes de que existiera el flag. */
+export function isReturnTx(t) {
+  return !!t.isReturn ||
+    (t.amount > 0 && normalizeText(t.concept).includes('DEVOLUCION'));
+}
+
 /** Movimientos que cuentan para ingresos y gastos: sin traspasos internos ni
  * emparejados; excluye cargos de tarjeta si el extracto de la tarjeta tiene datos. */
 export function effectiveFlows(txs, accounts) {
@@ -674,17 +834,19 @@ export function liquidityAt(txs, accounts, endMonth) {
   return total;
 }
 
-/** Gasto mensual medio de los ultimos `months` meses (excluido el mes final). */
+/** Gasto mensual medio de los ultimos `months` meses (excluido el mes final).
+ * Las devoluciones (isReturn, abonos) restan del gasto de su mes. */
 export function avgExpenseLastMonths(flows, endMonth, months = 6) {
-  const expenses = flows.filter((t) => t.amount < 0 && t.month !== undefined);
-  if (!expenses.length) return 0;
+  const relevant = flows.filter((t) => t.amount < 0 || isReturnTx(t));
+  if (!relevant.length) return 0;
   const [y, m] = endMonth.split('-').map(Number);
   const monthly = new Map();
-  for (const tx of expenses) {
+  for (const tx of relevant) {
+    if (tx.month === undefined) continue;
     const [ty, tm] = tx.month.split('-').map(Number);
     const diff = (y - ty) * 12 + (m - tm);
     if (diff >= 1 && diff <= months) {
-      monthly.set(tx.month, (monthly.get(tx.month) || 0) + Math.abs(tx.amount));
+      monthly.set(tx.month, (monthly.get(tx.month) || 0) - tx.amount);
     }
   }
   if (!monthly.size) return 0;
@@ -703,8 +865,12 @@ export function monthKPIs(allTxs, accounts, month, previousMonth = null) {
 
   const periodStats = (m) => {
     const sub = flows.filter((t) => t.month === m);
-    const ingresos = sub.filter((t) => t.amount > 0).reduce((a, t) => a + t.amount, 0);
-    const gastos = -sub.filter((t) => t.amount < 0).reduce((a, t) => a + t.amount, 0);
+    let ingresos = 0, gastos = 0;
+    for (const t of sub) {
+      if (t.amount < 0) gastos += -t.amount;
+      else if (isReturnTx(t)) gastos -= t.amount; // devolucion: resta del gasto
+      else ingresos += t.amount;
+    }
     return { ingresos, gastos, ahorro: ingresos - gastos };
   };
   const cur = periodStats(month);
@@ -739,8 +905,9 @@ export function monthlySeries(flows) {
   for (const tx of flows) {
     const m = monthOf(tx.date);
     const s = map.get(m) || { month: m, Ingresos: 0, Gastos: 0 };
-    if (tx.amount > 0) s.Ingresos += tx.amount;
-    else s.Gastos += -tx.amount;
+    if (tx.amount < 0) s.Gastos += -tx.amount;
+    else if (isReturnTx(tx)) s.Gastos -= tx.amount;
+    else s.Ingresos += tx.amount;
     map.set(m, s);
   }
   return [...map.values()].sort((a, b) => (a.month < b.month ? -1 : 1))
@@ -751,7 +918,8 @@ export function monthlySeries(flows) {
 export function expensesByCategoryDetail(flows, month) {
   const map = new Map();
   for (const tx of flows) {
-    if (tx.amount >= 0 || monthOf(tx.date) !== month) continue;
+    if (monthOf(tx.date) !== month) continue;
+    if (tx.amount >= 0 && !isReturnTx(tx)) continue;
     const category = tx.category || '(sin categoria)';
     const subcategory = tx.subcategory || '';
     const key = category + '\u0000' + subcategory;
@@ -762,6 +930,7 @@ export function expensesByCategoryDetail(flows, month) {
       const [category, subcategory] = key.split('\u0000');
       return { category, subcategory, gasto };
     })
+    .filter((d) => d.gasto > 0)
     .sort((a, b) => b.gasto - a.gasto);
 }
 

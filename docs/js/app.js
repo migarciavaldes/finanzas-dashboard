@@ -325,7 +325,9 @@ async function handleFile(file, area) {
     const isXlsx = bytes.length > 1 && bytes[0] === 0x50 && bytes[1] === 0x4B;
     if (isXlsx) {
       const rows = await readSheetRows(bytes.buffer, 'Informe BBVA');
-      parsed = core.parseBBVARows(rows);
+      parsed = core.isBBVACardRows(rows)
+        ? core.parseBBVACard(rows)
+        : core.parseBBVARows(rows);
     } else {
       parsed = core.parseCaixaBank(decodeTextSmart(bytes));
     }
@@ -346,12 +348,22 @@ async function handleFile(file, area) {
     area.appendChild(metaCard);
 
     // Cuenta de destino: siempre asignable en la subida, con sugerencia
-    // automatica (IBAN exacto; si no, la unica cuenta del mismo banco).
+    // automatica (IBAN exacto; tarjeta BBVA para su extracto; si no, la
+    // unica cuenta del mismo banco). Muestra la fecha del ultimo movimiento
+    // de cada cuenta para ver cuales estan desactualizadas.
     const accounts = await store.listAccounts();
     const normIban = (s) => (s || '').replace(/\s+/g, '').toUpperCase();
+    const lastDate = new Map();
+    for (const t of await store.listTransactions()) {
+      const cur = lastDate.get(t.accountId);
+      if (!cur || t.date > cur) lastDate.set(t.accountId, t.date);
+    }
     let suggested = null;
     if (meta.iban) suggested = accounts.find((a) => normIban(a.iban) === meta.iban) || null;
-    if (!suggested) {
+    else if (meta.banco === 'BBVA Tarjeta') {
+      suggested = accounts.find((a) => a.isCardAccount) || null;
+    }
+    if (!suggested && meta.banco !== 'BBVA Tarjeta') {
       const sameBank = accounts.filter((a) => a.bank === meta.banco && !a.isCardAccount);
       if (sameBank.length === 1) suggested = sameBank[0];
     }
@@ -362,7 +374,8 @@ async function handleFile(file, area) {
     const accSel = h('select', { class: 'select' }, [
       h('option', { value: '__new__' }, '\u2795 Crear cuenta nueva\u2026'),
       ...accounts.map((a) => h('option', { value: String(a.id) },
-        `${a.name} (${a.bank}${a.iban ? ' · ****' + a.iban.slice(-4) : ''})`)),
+        `${a.name} (${a.bank}${a.iban ? ' \u00b7 ****' + a.iban.slice(-4) : ''}` +
+        `${lastDate.has(a.id) ? ' \u00b7 \u00falt. ' + core.fmtDateEs(lastDate.get(a.id)) : ' \u00b7 sin movimientos'})`)),
     ]);
     if (suggested) accSel.value = String(suggested.id);
     const isCaixa = meta.banco === 'CaixaBank';
@@ -427,6 +440,34 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
   core.categorizePending(txs, await store.getAll('rules'));
   if (meta.banco === 'CaixaBank') core.postprocessCaixaReturns(txs);
 
+  // Sugerencia por categoria BBVA de la tarjeta (solo si la regla no aplico).
+  if (meta.banco === 'BBVA Tarjeta') {
+    const cardMap = {
+      ...core.CARD_CATEGORY_MAP_DEFAULTS,
+      ...((await store.getMeta('cardCategoryMap')) || {}),
+    };
+    for (const tx of txs) {
+      if (tx.categoria_banco && tx.category == null && cardMap[tx.categoria_banco]) {
+        tx.category = cardMap[tx.categoria_banco];
+      }
+    }
+  }
+
+  // Validacion sin saldo (tarjeta): pagos y recibos sin pareja, probando el
+  // emparejamiento en memoria con lo ya guardado.
+  {
+    const merged = [
+      ...(await store.listTransactions()).map((t) => ({ ...t })),
+      ...txs.map((t) => ({ ...t })),
+    ];
+    for (const [charge, receipt] of core.matchCardReceipts(merged)) {
+      charge.isPaired = true; receipt.isPaired = true;
+    }
+    for (const w of core.cardReceiptPairingWarnings(merged)) {
+      area.appendChild(h('div', { class: 'warn small' }, w));
+    }
+  }
+
   // Revision compacta para movil: cada fila con toggle de inclusion y
   // categoria (solo si no la asigno una regla).
   const reviewCard = card('', h('h2', {}, 'Revisión antes de guardar'),
@@ -440,7 +481,9 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
       h('div', { class: 'tx-main' }, [
         h('span', { class: 'tx-concept' }, row.tx.concept || '(sin detalle)'),
         h('span', { class: 'tx-sub' },
-          `${core.fmtDateEs(row.tx.date)} · ${row.tx.category || 'sin categoría'}${row.tx.isInternal ? ' · traspaso interno' : ''}`),
+          `${core.fmtDateEs(row.tx.date)} · ${row.tx.category || 'sin categoría'}` +
+          `${row.tx.categoria_banco ? ' · BBVA: ' + row.tx.categoria_banco : ''}` +
+          `${row.tx.isInternal ? ' · traspaso interno' : ''}`),
       ]),
       h('span', { class: 'tx-amount ' + (row.tx.amount >= 0 ? 'pos' : 'neg') }, core.signEur(row.tx.amount) + ' €'),
     ]));
@@ -462,7 +505,7 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
   area.appendChild(h('div', { class: 'btn-row' }, [saveBtn]));
 }
 
-// Post-importacion: etiquetas + parejas claras automaticas.
+// Post-importacion: etiquetas + parejas claras automaticas + recibos tarjeta.
 async function runPostImport() {
   let txs = await store.listTransactions();
   const changed = core.detectLabelBased(txs, await store.getAll('labels'));
@@ -473,6 +516,21 @@ async function runPostImport() {
     await store.updateTransaction(out.id, { isPaired: true });
     await store.updateTransaction(inn.id, { isPaired: true });
     await store.put('decisions', { id: `${out.id}|${inn.id}`, txOutId: out.id, txInId: inn.id, decision: 'pair' });
+  }
+  // Tarjeta BBVA: pago 'RECIBO MES ANTERIOR' <-> cargo 'Recibo tarjeta credito'.
+  txs = await store.listTransactions();
+  for (const [charge, receipt] of core.matchCardReceipts(txs)) {
+    await store.updateTransaction(charge.id, { isPaired: true });
+    await store.updateTransaction(receipt.id, { isPaired: true });
+    await store.put('decisions', {
+      id: `${charge.id}|${receipt.id}`, txOutId: charge.id, txInId: receipt.id, decision: 'pair',
+    });
+  }
+  // Pagos de tarjeta sin pareja (extracto BBVA no al dia): traspaso interno.
+  txs = await store.listTransactions();
+  for (const r of txs.filter((t) => t.amount > 0 && !t.isPaired && !t.isInternal &&
+      core.normalizeText(t.concept).includes(core.CARD_RECEIPT_CONCEPT))) {
+    await store.updateTransaction(r.id, { isInternal: true });
   }
 }
 
@@ -731,6 +789,39 @@ async function renderMas(main) {
     ]));
   }
   main.appendChild(rulesCard);
+
+  // Mapa editable: categoria BBVA de la tarjeta -> categoria propia.
+  // Se guarda en IndexedDB (meta 'cardCategoryMap'); las reglas tienen prioridad.
+  {
+    const cardMap = { ...core.CARD_CATEGORY_MAP_DEFAULTS,
+      ...((await store.getMeta('cardCategoryMap')) || {}) };
+    const bankCats = [...new Set([
+      ...Object.keys(cardMap),
+      ...(await store.getAll('transactions'))
+        .map((t) => t.categoria_banco).filter(Boolean),
+    ])];
+    const catNames = (await store.getAll('categories')).map((c) => c.name);
+    const mapCard = card('', h('h2', {}, 'Categorías BBVA tarjeta'),
+      h('p', { class: 'hint' },
+        'Al importar el extracto de la tarjeta BBVA, su categoría sugiere una tuya (las reglas tienen prioridad). "Sin asignar" deja el movimiento en Pendientes.'));
+    for (const bankCat of bankCats) {
+      const sel = h('select', { class: 'select' }, [
+        h('option', { value: '' }, '\u2014 sin asignar (Pendientes) \u2014'),
+        ...catNames.map((n) => h('option', { value: n }, n)),
+      ]);
+      sel.value = cardMap[bankCat] || '';
+      sel.addEventListener('change', async () => {
+        const m = (await store.getMeta('cardCategoryMap')) || {};
+        m[bankCat] = sel.value;
+        await store.setMeta('cardCategoryMap', m);
+        toast('Mapa de categorías guardado');
+      });
+      mapCard.appendChild(h('div', { class: 'tx-row' }, [
+        h('span', { class: 'tx-concept' }, bankCat), sel,
+      ]));
+    }
+    main.appendChild(mapCard);
+  }
 
   // Etiquetas de traspaso (configuracion local: viven solo en este navegador).
   const labels = await store.getAll('labels');

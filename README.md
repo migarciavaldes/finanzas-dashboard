@@ -31,6 +31,15 @@ Se sirve gratis con **GitHub Pages** desde este mismo repositorio.
      reglas sobre `Concepto` y `Movimiento` (incluidos Bizum `Compra:`,
      `Recibido:`, `ENVIADO:`); `Recibo tarjeta crédito` marcado como cuenta
      aparte.
+   - **Tarjeta BBVA**: Excel con la misma hoja `Informe BBVA` pero sin
+     `Fecha valor` ni saldo (columnas `Fecha`, `Concepto`, `Movimiento`,
+     `Importe`, `Divisa`); se detecta solo. `Movimiento` es la categoría BBVA
+     y se usa como sugerencia con un mapa editable en **Más → Categorías BBVA
+     tarjeta** (las reglas tienen prioridad; "No categorizable" y "Pendiente
+     de categorizar" van a Pendientes). El pago `RECIBO MES ANTERIOR` se
+     empareja con el cargo `Recibo tarjeta crédito` de BBVA (importe opuesto,
+     hasta 7 días) y ambos se excluyen de ingresos y gastos; los demás abonos
+     restan del gasto de su categoría.
    - **CaixaBank**: CSV `;` UTF-8 con BOM. Cuenta identificada por el **IBAN**
      de los metadatos (si no existe, se crea en el momento; dos titulares
      sugieren cuenta común); `PAG NOMINAS` tratado como salida; números de

@@ -94,6 +94,48 @@ BBVA_ROWS: list[tuple[str, str, float]] = [
 BBVA_FINAL_BALANCE = 4128.75  # saldo despues del movimiento mas antiguo
 
 
+# ---------------------------------------------------------------------------
+# BBVA tarjeta (Excel sin saldo ni fecha valor)
+# ---------------------------------------------------------------------------
+
+BBVA_CARD_TITLE_ROWS = [
+    ["INFORME DE MOVIMIENTOS", "", "", "", "", ""],
+    ["BBVA - Tarjeta de crédito", "", "", "", "", ""],
+]
+
+# (fecha, concepto, movimiento, importe) — del mas reciente al mas antiguo.
+# 'Movimiento' es la categoria que asigna BBVA. El RECIBO MES ANTERIOR del
+# 28/05 es el pago del cargo 'Recibo tarjeta credito' del 25/05 en BBVA.
+BBVA_CARD_ROWS: list[tuple[str, str, str, float]] = [
+    ("30/05/2025", "TB PR APLICACION", "Ocio", -12.99),
+    ("28/05/2025", "RECIBO MES ANTERIOR", "", 231.45),
+    ("27/05/2025", "RESTAURANTE LA ESQUINA", "Ocio", -34.20),
+    ("26/05/2025", "ABONO NOMINA EXTRA", "Otros ingresos", 100.00),
+    ("25/05/2025", "TIENDA ROPA SUR", "Compras", -59.95),
+    ("24/05/2025", "TRANSPORTE METRO", "Transporte", -12.40),
+    ("23/05/2025", "FARMACIA CENTRAL", "Salud y belleza", -8.15),
+    ("22/05/2025", "BONIFICACION PACK VIAJES", "Viajes", 15.00),
+    ("21/05/2025", "HOGAR BRICORAMA", "Hogar", -27.30),
+    ("20/05/2025", "CAJERO 24H", "Efectivo y servicios bancarios", -50.00),
+    ("19/05/2025", "ASOCIACION VECINOS", "Asociaciones y organizaciones", -20.00),
+    ("18/05/2025", "COMPRA SIN CATEGORIA", "No categorizable", -9.99),
+]
+
+
+def build_bbva_card_excel(path: Path) -> None:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Informe BBVA"
+    for row in BBVA_CARD_TITLE_ROWS:
+        ws.append(row)
+    ws.append(["Fecha", "Concepto", "Movimiento", "Importe", "Divisa"])
+    for fecha, concepto, movimiento, importe in BBVA_CARD_ROWS:
+        ws.append([fecha, concepto, movimiento, fmt_es_amount(importe), "EUR"])
+    wb.save(path)
+
+
 def build_bbva_excel(path: Path) -> None:
     from openpyxl import Workbook
 
@@ -233,6 +275,8 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     bbva_path = OUT / "bbva_personal_ejemplo.xlsx"
     build_bbva_excel(bbva_path)
+    card_path = OUT / "bbva_tarjeta_ejemplo.xlsx"
+    build_bbva_card_excel(card_path)
     saldo_personal = 14998.15
     saldo_comun = 8450.30
     caixa_personal = OUT / "caixabank_personal_ejemplo.csv"
@@ -241,7 +285,7 @@ def main() -> None:
     caixa_comun = OUT / "caixabank_comun_ejemplo.csv"
     build_caixa_csv(caixa_comun, CAIXA_COMUN_META, CAIXA_COMUN_HEADER,
                     CAIXA_COMUN_ROWS, saldo_comun)
-    print(f"Generados:\n  {bbva_path}\n  {caixa_personal}\n  {caixa_comun}")
+    print(f"Generados:\n  {bbva_path}\n  {card_path}\n  {caixa_personal}\n  {caixa_comun}")
 
 
 if __name__ == "__main__":

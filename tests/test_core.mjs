@@ -17,7 +17,8 @@ import {
   cleanConcept, applyRules, categorizePending, postprocessCaixaReturns,
   detectLabelBased, findPairCandidates, monthKPIs, monthlySeries,
   expensesByCategoryDetail, balanceEvolution, balanceEvolutionTotal,
-  DEFAULT_RULES,
+  DEFAULT_RULES, parseBBVACard, isBBVACardRows, matchCardReceipts,
+  cardReceiptPairingWarnings, CARD_RECEIPT_CONCEPT, CARD_CATEGORY_MAP_DEFAULTS,
 } from '../docs/js/core.js';
 import { readSheetRows } from '../docs/js/xlsx.js';
 
@@ -108,9 +109,13 @@ async function loadSamples() {
   const bbvaRows = await readSheetRows(bbvaBytes.buffer.slice(
     bbvaBytes.byteOffset, bbvaBytes.byteOffset + bbvaBytes.byteLength), 'Informe BBVA');
   const bbva = parseBBVARows(bbvaRows);
+  const cardBytes = readFileSync(path.join(EXTRACTOS, 'bbva_tarjeta_ejemplo.xlsx'));
+  const cardRows = await readSheetRows(cardBytes.buffer.slice(
+    cardBytes.byteOffset, cardBytes.byteOffset + cardBytes.byteLength), 'Informe BBVA');
+  const card = parseBBVACard(cardRows);
   const caixaP = parseCaixaBank(readFileSync(path.join(EXTRACTOS, 'caixabank_personal_ejemplo.csv'), 'utf-8'));
   const caixaC = parseCaixaBank(readFileSync(path.join(EXTRACTOS, 'caixabank_comun_ejemplo.csv'), 'utf-8'));
-  return { bbva, caixaP, caixaC };
+  return { bbva, card, caixaP, caixaC };
 }
 
 test('xlsx: lee la hoja Informe BBVA cruda (cabecera y Divisa duplicada)', async () => {
@@ -257,8 +262,8 @@ test('flujo completo con los extractos de ejemplo', async () => {
   }
 
   const kpis = monthKPIs(all, accounts, '2025-05');
-  assert.equal(kpis.ingresos.toFixed(2), '5068.80');
-  assert.equal(kpis.gastos.toFixed(2), '4287.80');
+  assert.equal(kpis.ingresos.toFixed(2), '5030.60');
+  assert.equal(kpis.gastos.toFixed(2), '4249.60');
   assert.equal(kpis.ahorro.toFixed(2), '781.00');
   assert.equal(kpis.traspasosMes.toFixed(2), '1220.00');
   assert.ok(kpis.mesesColchon > 10);
@@ -275,4 +280,106 @@ test('flujo completo con los extractos de ejemplo', async () => {
   // Suma de los ultimos saldos conocidos de las tres cuentas.
   assert.equal(total[total.length - 1].saldo.toFixed(2), '28884.56');
   assert.equal(total[0].saldo > 20000, true); // parte de los saldos iniciales
+});
+
+// --- Tarjeta BBVA ---------------------------------------------------------------
+
+test('isBBVACardRows: distingue tarjeta (sin Fecha valor) de cuenta personal', async () => {
+  const cardBytes = readFileSync(path.join(EXTRACTOS, 'bbva_tarjeta_ejemplo.xlsx'));
+  const cardRows = await readSheetRows(cardBytes.buffer.slice(
+    cardBytes.byteOffset, cardBytes.byteOffset + cardBytes.byteLength), 'Informe BBVA');
+  assert.equal(isBBVACardRows(cardRows), true);
+  const { bbva } = await loadSamples();
+  const bbvaBytes = readFileSync(path.join(EXTRACTOS, 'bbva_personal_ejemplo.xlsx'));
+  const bbvaRows = await readSheetRows(bbvaBytes.buffer.slice(
+    bbvaBytes.byteOffset, bbvaBytes.byteOffset + bbvaBytes.byteLength), 'Informe BBVA');
+  assert.equal(isBBVACardRows(bbvaRows), false);
+});
+
+test('parseBBVACard: categoria_banco, orden estable y abonos como devolucion', async () => {
+  const { card } = await loadSamples();
+  assert.equal(card.meta.banco, 'BBVA Tarjeta');
+  assert.equal(card.txs.length, 12);
+  for (let i = 1; i < card.txs.length; i++) {
+    assert.ok(card.txs[i - 1].date <= card.txs[i].date);
+  }
+  const compra = card.txs.find((t) => t.concept === 'TIENDA ROPA SUR');
+  assert.equal(compra.categoria_banco, 'Compras');
+  assert.equal(compra.isReturn, false);
+  const bono = card.txs.find((t) => t.concept === 'BONIFICACION PACK VIAJES');
+  assert.equal(bono.isReturn, true);
+  assert.equal(bono.amount, 15.00);
+  const recibo = card.txs.find((t) => t.concept === 'RECIBO MES ANTERIOR');
+  assert.equal(recibo.amount, 231.45);
+  assert.equal(recibo.isReturn, false);
+  assert.equal(recibo.categoria_banco, null);
+  assert.equal(card.txs[0].balance, null);
+});
+
+test('matchCardReceipts: pareja con 7 dias y cruce de fin de ano', () => {
+  const txs = [
+    tx({ id: 1, accountId: 1, date: '2024-12-28', concept: 'Recibo tarjeta cr\u00e9dito', amount: -200.00 }),
+    tx({ id: 2, accountId: 2, date: '2025-01-02', concept: 'RECIBO MES ANTERIOR', amount: 200.00 }),
+    tx({ id: 3, accountId: 1, date: '2025-05-25', concept: 'Recibo tarjeta cr\u00e9dito', amount: -231.45 }),
+    tx({ id: 4, accountId: 2, date: '2025-05-28', concept: 'RECIBO MES ANTERIOR', amount: 231.45 }),
+    tx({ id: 5, accountId: 2, date: '2025-05-29', concept: 'RECIBO MES ANTERIOR', amount: 999.00 }),
+  ];
+  const pairs = matchCardReceipts(txs);
+  assert.equal(pairs.length, 2);
+  assert.deepEqual(pairs.map(([c, r]) => [c.id, r.id]), [[1, 2], [3, 4]]);
+});
+
+test('cardReceiptPairingWarnings: lista recibos y cargos sin pareja', () => {
+  const txs = [
+    tx({ id: 1, accountId: 1, date: '2025-05-25', concept: 'Recibo tarjeta cr\u00e9dito', amount: -231.45 }),
+    tx({ id: 2, accountId: 2, date: '2025-05-28', concept: 'RECIBO MES ANTERIOR', amount: 231.45 }),
+    tx({ id: 3, accountId: 1, date: '2025-04-25', concept: 'Recibo tarjeta cr\u00e9dito', amount: -198.30 }),
+  ];
+  const merged = txs.map((t) => ({ ...t }));
+  for (const [c, r] of matchCardReceipts(merged)) { c.isPaired = true; r.isPaired = true; }
+  const warns = cardReceiptPairingWarnings(merged);
+  assert.equal(warns.length, 1);
+  assert.ok(warns[0].includes('25/04/2025'));
+  assert.ok(warns[0].includes('tarjeta'));
+});
+
+test('isReturn: el abono resta del gasto, no suma al ingreso', () => {
+  const accounts = [{ id: 1, name: 'A', type: 'personal', initialBalance: 0, isCardAccount: false }];
+  const txs = [
+    tx({ date: '2025-05-02', concept: 'NOMINA', amount: 1000, category: 'N\u00f3mina' }),
+    tx({ date: '2025-05-03', concept: 'COMPRA', amount: -200, category: 'Ropa' }),
+    tx({ date: '2025-05-04', concept: 'DEVOLUCION', amount: 50, category: 'Ropa', isReturn: true }),
+  ];
+  const kpis = monthKPIs(txs, accounts, '2025-05');
+  assert.equal(kpis.ingresos, 1000);
+  assert.equal(kpis.gastos, 150);
+  assert.equal(kpis.ahorro, 850);
+  const donut = expensesByCategoryDetail(txs, '2025-05');
+  const ropa = donut.find((d) => d.category === 'Ropa');
+  assert.equal(ropa.gasto, 150);
+});
+
+test('huella sin solapamientos: reimportar un rango solapado no duplica', () => {
+  const fileA = [
+    tx({ date: '2025-05-01', concept: 'A', amount: -10 }),
+    tx({ date: '2025-05-02', concept: 'B', amount: -20 }),
+    tx({ date: '2025-05-03', concept: 'C', amount: -30 }),
+    tx({ date: '2025-05-04', concept: 'D', amount: -40 }),
+  ];
+  assignFingerprints(7, fileA);
+  const fileB = [fileA[2], fileA[3], tx({ date: '2025-05-05', concept: 'E', amount: -50 })];
+  assignFingerprints(7, fileB);
+  assert.equal(fileB[0].fingerprint, fileA[2].fingerprint);
+  assert.equal(fileB[1].fingerprint, fileA[3].fingerprint);
+  const existing = new Set(fileA.map((t) => t.fingerprint));
+  const nuevos = fileB.filter((t) => !existing.has(t.fingerprint));
+  assert.equal(nuevos.length, 1);
+  assert.equal(nuevos[0].concept, 'E');
+});
+
+test('CARD_CATEGORY_MAP_DEFAULTS: las categorias sin asignar no existen', () => {
+  assert.ok(CARD_CATEGORY_MAP_DEFAULTS['Ocio']);
+  assert.ok(!('No categorizable' in CARD_CATEGORY_MAP_DEFAULTS));
+  assert.ok(!('Pendiente de categorizar gastos' in CARD_CATEGORY_MAP_DEFAULTS));
+  assert.ok(CARD_RECEIPT_CONCEPT === 'RECIBO MES ANTERIOR');
 });
