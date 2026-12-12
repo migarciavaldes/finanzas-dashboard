@@ -7,6 +7,8 @@
 
 'use strict';
 
+import { normalizeText } from './core.js';
+
 const DB_NAME = 'finanzas-hogar';
 const DB_VERSION = 2;
 
@@ -96,18 +98,30 @@ export async function createAccount({ name, bank, iban = null, type = 'personal'
 }
 
 export async function ensureSeedData() {
-  const { DEFAULT_CATEGORIES, DEFAULT_RULES } = await import('./core.js');
-  if (!(await getAll('categories')).length) {
-    await putMany('categories', DEFAULT_CATEGORIES.map(([name, kind, isFixed], i) => (
-      { id: i + 1, name, kind, isFixed })));
+  const { DEFAULT_CATEGORY_DEFS, DEFAULT_RULES } = await import('./core.js');
+  const normName = (s) => normalizeText(s);
+  const cats = await getAll('categories');
+  if (!cats.length) {
+    await putMany('categories', DEFAULT_CATEGORY_DEFS.map((c, i) => ({ id: i + 1, ...c })));
   } else {
-    // Migration: anade categorias nuevas de la version (p. ej. Viajes,
-    // Compras, Hogar) sin tocar las existentes ni sus ids.
-    const existing = new Set((await getAll('categories')).map((c) => c.name));
+    // Migracion: tipo nuevo (ingreso/fijo/variable/ahorro/neutra) y categorias
+    // nuevas de esta version, sin tocar ids ni nombres existentes.
+    for (const c of cats) {
+      const kind = c.kind === 'ingreso' ? 'ingreso'
+        : c.kind === 'gasto' ? (c.isFixed ? 'fijo' : 'variable')
+        : (c.kind || 'variable');
+      if (kind !== c.kind || !c.group) {
+        await put('categories', {
+          ...c, kind,
+          group: c.group || (kind === 'ingreso' ? 'Ingresos' : 'Otros'),
+        });
+      }
+    }
+    const existing = new Set((await getAll('categories')).map((c) => normName(c.name)));
     let nextCat = await nextId('categories');
-    for (const [name, kind, isFixed] of DEFAULT_CATEGORIES) {
-      if (!existing.has(name)) {
-        await put('categories', { id: nextCat++, name, kind, isFixed });
+    for (const def of DEFAULT_CATEGORY_DEFS) {
+      if (!existing.has(normName(def.name))) {
+        await put('categories', { id: nextCat++, ...def });
       }
     }
   }
@@ -265,16 +279,59 @@ export async function importBackup(data) {
 // --- Configuracion (Ajustes -> Importar configuracion) -----------------------
 
 /**
- * Fusiona una configuracion {cuentas, etiquetas_traspaso} con lo existente,
- * sin duplicar: las cuentas se emparejan por IBAN (normalizado) o por
- * nombre+banco (se actualizan); las etiquetas por texto (se actualiza el
- * tratamiento). Devuelve un resumen {cuentasCreadas, cuentasActualizadas,
- * etiquetasAnadidas, etiquetasActualizadas}.
+ * Fusiona una configuracion {cuentas, etiquetas_traspaso, categorias, reglas,
+ * mapa_categoria_banco} con lo existente, sin duplicar:
+ * - cuentas: por IBAN (normalizado) o por nombre+banco (se actualizan).
+ * - etiquetas: por texto (se actualiza el tratamiento).
+ * - categorias: por nombre (o jsonId); crea las que falten y actualiza
+ *   grupo/tipo de las existentes.
+ * - reglas: patron + categoria; solo se anaden las que no existan ya con el
+ *   mismo patron normalizado y la misma categoria (origen 'json', prioridad
+ *   70: debajo de las manuales y de las de la tarjeta).
+ * - mapa_categoria_banco: fusiona sobre meta 'cardCategoryMap', resolviendo
+ *   los ids de categoria a nombres cuando el JSON trae "categorias".
+ * Devuelve un resumen con contadores de cada bloque.
  */
 export async function mergeConfiguration(config) {
   if (!config || typeof config !== 'object') throw new Error('Configuracion no valida.');
   const normIban = (s) => (s || '').replace(/\s+/g, '').toUpperCase();
-  const summary = { cuentasCreadas: 0, cuentasActualizadas: 0, etiquetasAnadidas: 0, etiquetasActualizadas: 0 };
+  const summary = {
+    cuentasCreadas: 0, cuentasActualizadas: 0,
+    etiquetasAnadidas: 0, etiquetasActualizadas: 0,
+    categoriasCreadas: 0, categoriasActualizadas: 0,
+    reglasAnadidas: 0, reglasOmitidas: 0, mapaActualizados: 0,
+  };
+
+  // Categorias primero: las reglas y el mapa necesitan resolver sus ids.
+  const idToName = new Map();
+  let cats = await getAll('categories');
+  for (const c of config.categorias || []) {
+    if (!c || !c.nombre) continue;
+    const kind = ['ingreso', 'fijo', 'variable', 'ahorro', 'neutra'].includes(c.tipo)
+      ? c.tipo : 'variable';
+    const incoming = {
+      name: String(c.nombre), group: String(c.grupo || ''), kind,
+      jsonId: c.id != null ? String(c.id) : null,
+    };
+    if (incoming.jsonId) idToName.set(incoming.jsonId, incoming.name);
+    const existing = cats.find((x) => normalizeText(x.name) === normalizeText(incoming.name)) ||
+      (incoming.jsonId ? cats.find((x) => x.jsonId === incoming.jsonId) : null);
+    if (existing) {
+      await put('categories', {
+        ...existing,
+        group: incoming.group || existing.group || '',
+        kind: incoming.kind,
+        jsonId: incoming.jsonId || existing.jsonId || null,
+      });
+      summary.categoriasActualizadas++;
+    } else {
+      await put('categories', { id: await nextId('categories'), ...incoming });
+      summary.categoriasCreadas++;
+    }
+  }
+  cats = await getAll('categories');
+  const resolveCategoryId = (id) => idToName.get(String(id)) ||
+    cats.find((c) => c.jsonId === String(id))?.name || null;
 
   for (const c of config.cuentas || []) {
     if (!c || !c.nombre) continue;
@@ -322,6 +379,46 @@ export async function mergeConfiguration(config) {
       });
       summary.etiquetasAnadidas++;
     }
+  }
+
+  // Reglas del JSON: patron por movimiento, evaluadas en orden dentro de su
+  // bloque y con prioridad 70 (manual 50 y tarjeta 60 ganan).
+  for (const r of config.reglas || []) {
+    if (!r || !Array.isArray(r.contiene)) continue;
+    const categoryName = resolveCategoryId(r.categoria) ||
+      (cats.find((c) => normalizeText(c.name) === normalizeText(String(r.categoria || ''))) || {}).name ||
+      null;
+    if (!categoryName) { summary.reglasOmitidas += r.contiene.length; continue; }
+    const cat = cats.find((c) => c.name === categoryName);
+    const kind = cat ? cat.kind : 'variable';
+    const rules = await getAll('rules');
+    for (const pattern of r.contiene) {
+      const kw = String(pattern || '').trim();
+      if (!kw) continue;
+      const dup = rules.find((x) => x.origin === 'json' &&
+        normalizeText(x.keyword) === normalizeText(kw) && x.category === categoryName);
+      if (dup) { summary.reglasOmitidas++; continue; }
+      const rule = {
+        id: rules.reduce((m, x) => Math.max(m, x.id), 0) + 1,
+        keyword: kw, field: 'all', category: categoryName, kind,
+        isFixed: kind === 'fijo' ? 1 : 0,
+        priority: 70, origin: 'json', pattern: true,
+      };
+      await put('rules', rule);
+      rules.push(rule);
+      summary.reglasAnadidas++;
+    }
+  }
+
+  // Mapa categoria BBVA -> categoria propia (ids resueltos a nombres).
+  if (config.mapa_categoria_banco && typeof config.mapa_categoria_banco === 'object') {
+    const current = (await getMeta('cardCategoryMap')) || {};
+    for (const [bankCat, target] of Object.entries(config.mapa_categoria_banco)) {
+      const resolved = resolveCategoryId(target) || String(target);
+      if (current[bankCat] !== resolved) summary.mapaActualizados++;
+      current[bankCat] = resolved;
+    }
+    await setMeta('cardCategoryMap', current);
   }
   return summary;
 }

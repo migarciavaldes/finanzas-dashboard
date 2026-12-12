@@ -1,0 +1,631 @@
+{
+ "version": 1,
+ "descripcion": "EJEMPLO FICTICIO de configuracion de categorias y reglas. Importalo desde Ajustes > Importar configuracion. Las reglas se evaluan en orden (la primera que coincide gana) y el texto se normaliza: mayusculas, sin acentos, sin digitos ni signos. Se busca en Concepto+Movimiento (BBVA cuenta) o solo en Concepto (CaixaBank y tarjeta). Un patron sin * coincide como palabra o frase completa; con * final, como inicio de palabra. Sustituye los patrones de ejemplo por los tuyos desde Ajustes: tus datos reales no deben subirse a ningun repositorio.",
+ "categorias": [
+  {
+   "id": "nomina",
+   "nombre": "Nómina",
+   "grupo": "Ingresos",
+   "tipo": "ingreso"
+  },
+  {
+   "id": "otros_trabajo",
+   "nombre": "Otros pagos del trabajo",
+   "grupo": "Ingresos",
+   "tipo": "ingreso"
+  },
+  {
+   "id": "ingresos_terceros",
+   "nombre": "Transferencias y Bizum recibidos",
+   "grupo": "Ingresos",
+   "tipo": "ingreso"
+  },
+  {
+   "id": "vivienda",
+   "nombre": "Vivienda y hogar",
+   "grupo": "Necesidades",
+   "tipo": "variable"
+  },
+  {
+   "id": "suministros",
+   "nombre": "Suministros y comunicaciones",
+   "grupo": "Necesidades",
+   "tipo": "fijo"
+  },
+  {
+   "id": "alimentacion",
+   "nombre": "Alimentación",
+   "grupo": "Necesidades",
+   "tipo": "variable"
+  },
+  {
+   "id": "transporte",
+   "nombre": "Transporte y vehículo",
+   "grupo": "Necesidades",
+   "tipo": "variable"
+  },
+  {
+   "id": "salud",
+   "nombre": "Salud y cuidado personal",
+   "grupo": "Necesidades",
+   "tipo": "variable"
+  },
+  {
+   "id": "educacion",
+   "nombre": "Educación y familia",
+   "grupo": "Necesidades",
+   "tipo": "variable"
+  },
+  {
+   "id": "seguros",
+   "nombre": "Seguros",
+   "grupo": "Necesidades",
+   "tipo": "fijo"
+  },
+  {
+   "id": "impuestos",
+   "nombre": "Impuestos y tasas",
+   "grupo": "Necesidades",
+   "tipo": "fijo"
+  },
+  {
+   "id": "prestamos",
+   "nombre": "Préstamos y deudas",
+   "grupo": "Necesidades",
+   "tipo": "fijo"
+  },
+  {
+   "id": "personal_domestico",
+   "nombre": "Personal doméstico",
+   "grupo": "Necesidades",
+   "tipo": "fijo"
+  },
+  {
+   "id": "comisiones",
+   "nombre": "Comisiones bancarias",
+   "grupo": "Necesidades",
+   "tipo": "fijo"
+  },
+  {
+   "id": "trabajo_profesional",
+   "nombre": "Trabajo y cuotas profesionales",
+   "grupo": "Necesidades",
+   "tipo": "variable"
+  },
+  {
+   "id": "restauracion",
+   "nombre": "Restauración y cafés",
+   "grupo": "Estilo de vida",
+   "tipo": "variable"
+  },
+  {
+   "id": "ocio",
+   "nombre": "Ocio, deporte y hobbies",
+   "grupo": "Estilo de vida",
+   "tipo": "variable"
+  },
+  {
+   "id": "compras",
+   "nombre": "Compras (ropa, online, otros)",
+   "grupo": "Estilo de vida",
+   "tipo": "variable"
+  },
+  {
+   "id": "suscripciones",
+   "nombre": "Suscripciones y servicios digitales",
+   "grupo": "Estilo de vida",
+   "tipo": "fijo"
+  },
+  {
+   "id": "viajes",
+   "nombre": "Viajes y vacaciones",
+   "grupo": "Estilo de vida",
+   "tipo": "variable"
+  },
+  {
+   "id": "mascotas",
+   "nombre": "Mascotas",
+   "grupo": "Estilo de vida",
+   "tipo": "variable"
+  },
+  {
+   "id": "regalos",
+   "nombre": "Regalos y donaciones",
+   "grupo": "Estilo de vida",
+   "tipo": "variable"
+  },
+  {
+   "id": "efectivo",
+   "nombre": "Efectivo (retiradas sin detalle)",
+   "grupo": "Estilo de vida",
+   "tipo": "variable"
+  },
+  {
+   "id": "transferencias_personas",
+   "nombre": "Transferencias a personas (revisar)",
+   "grupo": "Por revisar",
+   "tipo": "variable"
+  },
+  {
+   "id": "inversion",
+   "nombre": "Ahorro e inversión",
+   "grupo": "Ahorro",
+   "tipo": "ahorro"
+  },
+  {
+   "id": "traspasos",
+   "nombre": "Traspasos internos",
+   "grupo": "Neutras",
+   "tipo": "neutra"
+  },
+  {
+   "id": "por_clasificar",
+   "nombre": "Por clasificar",
+   "grupo": "Por revisar",
+   "tipo": "variable"
+  }
+ ],
+ "reglas": [
+  {
+   "categoria": "traspasos",
+   "contiene": [
+    "TRASPASO*",
+    "TRANSF A SU FAVOR",
+    "RECIBO MES ANTERIOR",
+    "RECIBO TARJETA CREDITO"
+   ]
+  },
+  {
+   "categoria": "nomina",
+   "contiene": [
+    "ABONO DE NOMINA"
+   ]
+  },
+  {
+   "categoria": "restauracion",
+   "contiene": [
+    "VENDING",
+    "EASY VENDING",
+    "BAR",
+    "BAR*",
+    "REST*",
+    "RESTAURANTE*",
+    "CAFE*",
+    "CAFETERIA*",
+    "PIZZ*",
+    "SUSHI*",
+    "TRATTORIA*",
+    "TABERNA*",
+    "ASADOR*",
+    "HOSTELEROS*",
+    "SERV HOSTELEROS*",
+    "TOPPING*",
+    "HELADO*",
+    "DO EAT*",
+    "VIPS",
+    "PRET A MANGER",
+    "STARBUCKS",
+    "CHURROS*",
+    "PASTELERIA*",
+    "LA PARRILLA*",
+    "BODEGA*",
+    "CERVEZA*",
+    "PHO",
+    "MCDONALD*",
+    "BURGER*",
+    "KFC",
+    "TELEPIZZA",
+    "DOMINO*",
+    "GLOVO",
+    "JUST EAT",
+    "UBER EATS",
+    "COMIDA*",
+    "PIZZERIA*"
+   ]
+  },
+  {
+   "categoria": "impuestos",
+   "contiene": [
+    "IMPUESTO*",
+    "AYTO",
+    "AGENCIA TRIBUTARIA",
+    "AGENCIA ESTATAL*",
+    "DGT",
+    "NRC",
+    "RECAUDACION",
+    "TRIBUT*",
+    "MULTA*"
+   ]
+  },
+  {
+   "categoria": "prestamos",
+   "contiene": [
+    "AMORTIZACION",
+    "PRESTAMO*",
+    "HIPOTECA*"
+   ]
+  },
+  {
+   "categoria": "personal_domestico",
+   "contiene": [
+    "PAG NOMINAS",
+    "TGSS",
+    "SEGURIDAD SOCIAL"
+   ]
+  },
+  {
+   "categoria": "seguros",
+   "contiene": [
+    "SEGURO*",
+    "SEG TRIMESTRAL",
+    "ESTARSEGURO",
+    "MAPFRE",
+    "AXA",
+    "ALLIANZ",
+    "MUTUA*"
+   ]
+  },
+  {
+   "categoria": "comisiones",
+   "contiene": [
+    "COMISION*"
+   ]
+  },
+  {
+   "categoria": "efectivo",
+   "contiene": [
+    "REINT*",
+    "REINTEGRO*",
+    "CAJERO*",
+    "RET EFECTIVO*",
+    "PRECIO REINT*"
+   ]
+  },
+  {
+   "categoria": "inversion",
+   "contiene": [
+    "KRAKEN EXCHANGE",
+    "VANGUARD",
+    "BROKER*",
+    "DEGIRO",
+    "MYINVESTOR",
+    "INDEXA",
+    "FONDO*",
+    "KRAKEN*"
+   ]
+  },
+  {
+   "categoria": "suministros",
+   "contiene": [
+    "IBERDROLA",
+    "CURENERG*",
+    "CANAL DE ISABEL",
+    "NATURGY",
+    "ENDESA",
+    "REPSOL LUZ",
+    "O MOVIL",
+    "O FIBRA",
+    "MOVISTAR",
+    "VODAFONE",
+    "ORANGE",
+    "DIGI",
+    "YOIGO",
+    "MASMOVIL",
+    "LOWI",
+    "AGUA*",
+    "GAS NATURAL"
+   ]
+  },
+  {
+   "categoria": "suscripciones",
+   "contiene": [
+    "SPOTIFY*",
+    "NETFLIX",
+    "HBO",
+    "DISNEY*",
+    "DAZN",
+    "GOOGLE*",
+    "APPLE*",
+    "ICLOUD",
+    "YOUTUBE",
+    "AMAZON PRIME",
+    "AMAZON MUSIC",
+    "PRIME VIDEO",
+    "TWITCH",
+    "PATREON",
+    "GRUPOS MEDIA"
+   ]
+  },
+  {
+   "categoria": "viajes",
+   "contiene": [
+    "AIRBNB",
+    "BOOKING",
+    "HOTEL*",
+    "PENTAHOTEL*",
+    "HOLIDAY INN",
+    "RYANAIR",
+    "VUELING",
+    "IBERIA",
+    "EASYJET",
+    "AEROPUERTO*",
+    "AIRPORT*",
+    "BARAJAS",
+    "AVOLTA",
+    "TRENES COM",
+    "NATIONAL EXPRESS",
+    "CASA RURAL",
+    "INTERMODAL",
+    "RENTACAR",
+    "BONIFICACION PACK VIAJES",
+    "WH SMITH",
+    "HOSTAL*",
+    "CAMPING*",
+    "VIAJE*"
+   ]
+  },
+  {
+   "categoria": "mascotas",
+   "contiene": [
+    "VETERINARI*",
+    "TIENDANIMAL",
+    "PERRITOS",
+    "MASKOKOTA",
+    "PIENSO*"
+   ]
+  },
+  {
+   "categoria": "salud",
+   "contiene": [
+    "FARMACIA*",
+    "CLINICA*",
+    "HOSPITAL*",
+    "DENTAL*",
+    "DENTIST*",
+    "FISIOTERAPIA",
+    "OPTICA*",
+    "PSICOTECNICO",
+    "GAFAS",
+    "PELUQUERIA*",
+    "ESTETICA",
+    "MEDIC*",
+    "OSTEO*",
+    "PODOLOG*",
+    "FISIO*"
+   ]
+  },
+  {
+   "categoria": "educacion",
+   "contiene": [
+    "COLEG*",
+    "COLE",
+    "CURSO*",
+    "ACADEMIA*",
+    "GUARDERIA*",
+    "EXCURSION*",
+    "GRANJA ESCUELA",
+    "ESCUELA*",
+    "EXTRAESCOLAR*",
+    "AMPA",
+    "UNIVERSIDAD*",
+    "MATRICULA*"
+   ]
+  },
+  {
+   "categoria": "trabajo_profesional",
+   "contiene": [
+    "COLEGIADO",
+    "COLEGIO OFICIAL",
+    "CUOTA COLEGIAL"
+   ]
+  },
+  {
+   "categoria": "transporte",
+   "contiene": [
+    "REPSOL",
+    "WAYLET",
+    "SHELL",
+    "CEPSA",
+    "GALP",
+    "BP",
+    "GASOLINER*",
+    "GASOIL",
+    "GASOLEO",
+    "UBER",
+    "CABIFY",
+    "TAXI*",
+    "FREE NOW",
+    "CRTM",
+    "APP CRTM",
+    "RENFE*",
+    "TREN",
+    "TRENES",
+    "METRO",
+    "AUTOBUS*",
+    "PARKING*",
+    "APARCAMIENTO*",
+    "PEAJE*",
+    "TALLER*",
+    "MOTOR",
+    "ITV",
+    "NEUMATIC*",
+    "ALSA",
+    "AUTOPISTA*",
+    "LAVADERO*"
+   ]
+  },
+  {
+   "categoria": "vivienda",
+   "contiene": [
+    "COM PROP*",
+    "COMUNIDAD*",
+    "SECURITAS*",
+    "CALDERA*",
+    "LEROY*",
+    "BRICO*",
+    "BAUHAUS",
+    "IKEA",
+    "FERRETER*",
+    "BIMAGO",
+    "OBM",
+    "VENALTA*",
+    "CERRAJER*",
+    "FONTANER*",
+    "ELECTRICISTA*",
+    "MUEBLES*",
+    "JARDIN*",
+    "VIVEROS*",
+    "ALQUILER*"
+   ]
+  },
+  {
+   "categoria": "alimentacion",
+   "contiene": [
+    "DIA",
+    "BM*",
+    "ALCAMPO",
+    "MI ALCAMPO*",
+    "LIDL",
+    "MERCADONA",
+    "CARREFOUR*",
+    "ALDI",
+    "EROSKI",
+    "CONSUM",
+    "SUPERCOR*",
+    "HIPERCOR*",
+    "SUPER",
+    "SUPERMERCAD*",
+    "CARNICERIA*",
+    "PESCADERIA*",
+    "FRUTERIA*",
+    "PANADERIA*",
+    "PANADEROS*",
+    "ALIMENTACION*",
+    "COMESTIBLES*",
+    "ULTRAMARINOS*",
+    "CHARCUTERIA*",
+    "QUESOS*",
+    "MARKET*",
+    "PRODUCTOS*",
+    "NATULIM",
+    "SP NATULIM"
+   ]
+  },
+  {
+   "categoria": "ocio",
+   "contiene": [
+    "PARQUE*",
+    "CINE*",
+    "TEATRO*",
+    "DECATHLON*",
+    "SPRINTER*",
+    "HOBBIES*",
+    "THOMANN*",
+    "GIMNASIO*",
+    "GYM*",
+    "SPORT*",
+    "ENTRADAS*",
+    "EVENTBRITE",
+    "TICKETMASTER",
+    "LIBRERIA*",
+    "JUGUETES*",
+    "ESCAPE*",
+    "BOWLING*",
+    "KARTING*",
+    "PADEL*",
+    "TENIS*",
+    "PISCINA*",
+    "CASA DEL LIBRO"
+   ]
+  },
+  {
+   "categoria": "regalos",
+   "contiene": [
+    "REGALO*",
+    "LOTERIA*",
+    "DONACION*",
+    "ONG",
+    "ASOCIACION*",
+    "CRUZ ROJA",
+    "UNICEF"
+   ]
+  },
+  {
+   "categoria": "compras",
+   "contiene": [
+    "AMAZON*",
+    "TEMU*",
+    "ALIEXPRESS*",
+    "EBAY*",
+    "COMPRA PEDIDO",
+    "ZARA",
+    "NEXT ONLINE",
+    "NEXT",
+    "LA REDOUTE",
+    "MARKS*",
+    "SHOPPING*",
+    "TIENDA*",
+    "PAYPAL",
+    "SHEIN",
+    "PRIMARK",
+    "H M",
+    "MANGO",
+    "DECORACION*",
+    "WWW AMAZON*"
+   ]
+  },
+  {
+   "categoria": "transferencias_personas",
+   "contiene": [
+    "BIZUM ENVIADO",
+    "TRANSFERENCIA REALIZADA",
+    "PAGO TRANSFERENCIAS",
+    "TRANSFER INMEDIATA",
+    "GASTOS",
+    "ENERO",
+    "FEBRERO",
+    "MARZO",
+    "ABRIL",
+    "MAYO",
+    "JUNIO",
+    "JULIO",
+    "AGO",
+    "AGOSTO",
+    "SEPT",
+    "SEPTIEMBRE",
+    "OCTUBRE",
+    "NOVIEMBRE",
+    "DICIEMBRE"
+   ]
+  },
+  {
+   "categoria": "ingresos_terceros",
+   "contiene": [
+    "BIZUM RECIBIDO",
+    "TRANSFERENCIA RECIBIDA",
+    "TRANSFERENCIAS RECIBIDAS",
+    "TRANSFERENCIA INMEDIATA RECIBIDA",
+    "DEVOLUCION*",
+    "ABONO DEVOLUCION*"
+   ]
+  }
+ ],
+ "mapa_categoria_banco": {
+  "Ocio": "ocio",
+  "Compras": "compras",
+  "Transporte": "transporte",
+  "Hogar": "vivienda",
+  "Viajes": "viajes",
+  "Salud y belleza": "salud",
+  "Efectivo y servicios bancarios": "comisiones",
+  "Asociaciones y organizaciones": "regalos",
+  "No categorizable": "por_clasificar",
+  "Pendiente de categorizar gastos": "por_clasificar"
+ },
+ "notas": [
+  "Un abono (importe positivo) en una categoria de gasto resta del gasto de esa categoria, no es ingreso.",
+  "Traspasos internos solo se confirma si hay pareja en otra cuenta propia (importe opuesto, <=3 dias; tarjeta <=7 dias); sin pareja pasa a Por clasificar.",
+  "Ahorro e inversion no cuenta como gasto.",
+  "Prioridad: regla manual del usuario > regla aprendida de la tarjeta > estas reglas > categoria del banco > Por clasificar."
+ ]
+}

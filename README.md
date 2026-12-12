@@ -40,6 +40,28 @@ Se sirve gratis con **GitHub Pages** desde este mismo repositorio.
      empareja con el cargo `Recibo tarjeta crédito` de BBVA (importe opuesto,
      hasta 7 días) y ambos se excluyen de ingresos y gastos; los demás abonos
      restan del gasto de su categoría.
+   - **Motor de reglas**: el texto se normaliza (mayúsculas, sin acentos, sin
+     dígitos ni signos, caracteres rotos reparados) y se busca en
+     `Concepto`+`Movimiento` (BBVA cuenta) o solo en `Concepto` (CaixaBank y
+     tarjeta). Un patrón sin `*` coincide como **palabra o frase completa**
+     (`DIA` no encaja con `DIETA`); con `*` final coincide como **inicio de
+     palabra** (`TRASPASO*` encaja con `TRASPASO PROPIO`). Se evalúan por
+     prioridad y gana la primera que coincide: manual (50) > tarjeta (60) >
+     configuración (70) > categoría BBVA > Por clasificar. Las categorías
+     tienen **grupo y tipo** (ingreso / fijo / variable / ahorro / neutra):
+     "Ahorro e inversión" no cuenta como gasto y "Traspasos internos" solo se
+     excluye si el movimiento tiene pareja entre cuentas propias (sin pareja
+     pasa a Por clasificar). Un abono en una categoría de gasto resta del
+     gasto. En **🏷️ Pendientes** verás el porcentaje de clasificación
+     automática y la cola ordenada por importe.
+   - **Configuración por JSON**: en **⚙️ Más → Importar configuración** puedes
+     importar un JSON con `cuentas`, `etiquetas_traspaso`, `categorias`,
+     `reglas` y `mapa_categoria_banco`; se fusiona con lo existente sin
+     duplicar. Hay un **ejemplo ficticio** en
+     [`docs/config-categorias.json`](docs/config-categorias.json): descárgalo,
+     sustituye sus patrones por los tuyos e impórtalo desde Ajustes. **Tu
+     configuración real vive solo en el navegador (IndexedDB) y entra en la
+     copia de seguridad JSON; no la subas nunca a un repositorio.**
    - **Aprendizaje desde la tarjeta**: tras importarla se ofrecen reglas
      sugeridas por comercio (número de compras, importe total, categoría BBVA
      y categoría propuesta editable), ordenadas por importe. Al aceptarlas se

@@ -12,14 +12,15 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 import {
-  normalizeText, parseDateEs, parseAmountEs, parseBalanceWithSuffix,
+  normalizeText, normalizeRuleText, parseDateEs, parseAmountEs, parseBalanceWithSuffix,
   validateBalanceChain, assignFingerprints, parseBBVARows, parseCaixaBank,
   cleanConcept, applyRules, categorizePending, postprocessCaixaReturns,
   detectLabelBased, findPairCandidates, monthKPIs, monthlySeries,
   expensesByCategoryDetail, balanceEvolution, balanceEvolutionTotal,
   DEFAULT_RULES, parseBBVACard, isBBVACardRows, matchCardReceipts,
   cardReceiptPairingWarnings, CARD_RECEIPT_CONCEPT, CARD_CATEGORY_MAP_DEFAULTS,
-  normalizeMerchant, cardMerchantSuggestions, commonPrefixLen, DEFAULT_CATEGORIES,
+  normalizeMerchant, cardMerchantSuggestions, commonPrefixLen, DEFAULT_CATEGORY_DEFS,
+  categoryKinds, classifyTx, isPendingTx, effectiveFlows, resolveBankCategory,
 } from '../docs/js/core.js';
 import { readSheetRows } from '../docs/js/xlsx.js';
 
@@ -166,11 +167,40 @@ test('cleanConcept: quita numeros de comercio y separa etiquetas', () => {
 
 test('reglas: nomina, PAG NOMINAS como salida y comisiones fijas', () => {
   const m = applyRules('Abono de nómina', 'EMPRESA SL', DEFAULT_RULES);
-  assert.equal(m.category, 'Nomina');
-  assert.equal(applyRules('PAG NOMINAS', 'MARIA', DEFAULT_RULES).category, 'Personal domestico');
+  assert.equal(m.category, 'Nómina');
+  assert.equal(applyRules('PAG NOMINAS', 'MARIA', DEFAULT_RULES).category, 'Personal doméstico');
+  assert.equal(applyRules('TGSS.COTIZACION', '', DEFAULT_RULES).category, 'Personal doméstico');
   const com = applyRules('Comisión', 'MANTENIMIENTO', DEFAULT_RULES);
-  assert.equal(com.category, 'Comisiones');
+  assert.equal(com.category, 'Comisiones bancarias');
   assert.equal(com.isFixed, 1);
+});
+
+test('motor de reglas: palabra completa, prefijo con * y modo por formato', () => {
+  const alimentacion = (kw) => ({ keyword: kw, field: 'all', category: 'Alimentación', kind: 'variable', priority: 70 });
+  // Sin '*': palabra o frase completa (DIETA no encaja con DIA).
+  assert.equal(applyRules('DIETA', '', [alimentacion('DIA')]), null);
+  assert.equal(applyRules('MERCADONA DIA', '', [alimentacion('DIA')]).category, 'Alimentación');
+  // Con '*' final: inicio de palabra.
+  assert.equal(applyRules('AGENCIA ESTATAL DE TRIBUTACION', '',
+    [{ keyword: 'AGENCIA ESTATAL*', field: 'all', category: 'Impuestos', priority: 70 }]).category,
+    'Impuestos');
+  assert.equal(applyRules('AGENCIA TRIBUTARIA X', '',
+    [{ keyword: 'AGENCIA ESTATAL*', field: 'all', category: 'Impuestos', priority: 70 }]), null);
+  // Normalizacion: sin digitos ni signos, con caracteres rotos reparados.
+  assert.equal(normalizeRuleText('DIA 16165'), 'DIA');
+  assert.equal(normalizeRuleText('H&M'), 'H M');
+  assert.equal(applyRules('H&M MADRID', '', [{ keyword: 'H&M', field: 'all', category: 'Compras', priority: 70 }]).category, 'Compras');
+  // BBVA cuenta (mode all) busca en Concepto+Movimiento; CaixaBank y tarjeta
+  // (mode concepto) solo en Concepto.
+  const etiqueta = { keyword: 'GASTO SEMANA', field: 'all', category: 'Traspasos internos', priority: 70 };
+  assert.equal(applyRules('Transferencia realizada', 'GASTO SEMANA', [etiqueta], 'all').category, 'Traspasos internos');
+  assert.equal(applyRules('Transferencia realizada', 'GASTO SEMANA', [etiqueta], 'concepto'), null);
+  // Orden: a igual prioridad gana la primera; por prioridad gana la menor.
+  const orden = [
+    { keyword: 'SUPER*', field: 'all', category: 'Primera', priority: 70 },
+    { keyword: 'SUPERMERCADO', field: 'all', category: 'Segunda', priority: 70 },
+  ];
+  assert.equal(applyRules('SUPERMERCADO CONSUM', '', orden).category, 'Primera');
 });
 
 test('categorizePending + devoluciones heredan categoria', () => {
@@ -181,7 +211,7 @@ test('categorizePending + devoluciones heredan categoria', () => {
   ];
   categorizePending(txs, DEFAULT_RULES);
   postprocessCaixaReturns(txs);
-  assert.equal(txs[2].category, 'Supermercado');
+  assert.equal(txs[2].category, 'Alimentación');
   // La devolucion copia la categoria del cargo si este tiene categoria; aqui
   // el cargo no encaja en reglas, asi que queda sin categoria.
   assert.equal(txs[0].category, null);
@@ -191,8 +221,8 @@ test('categorizePending + devoluciones heredan categoria', () => {
   ];
   categorizePending(conCategoria, DEFAULT_RULES);
   postprocessCaixaReturns(conCategoria);
-  assert.equal(conCategoria[0].category, 'Supermercado');
-  assert.equal(conCategoria[1].category, 'Supermercado');
+  assert.equal(conCategoria[0].category, 'Alimentación');
+  assert.equal(conCategoria[1].category, 'Alimentación');
 });
 
 // --- Traspasos -----------------------------------------------------------------
@@ -246,8 +276,10 @@ test('flujo completo con los extractos de ejemplo', async () => {
     { id: 2, name: 'CaixaP', bank: 'CaixaBank', type: 'personal', initialBalance: 14588.94, isCardAccount: false },
     { id: 3, name: 'CaixaC', bank: 'CaixaBank', type: 'comun', initialBalance: 8359.55, isCardAccount: false },
   ];
+  const categories = DEFAULT_CATEGORY_DEFS.map((d, i) => (
+    { id: i + 1, name: d.name, group: d.group, kind: d.kind, jsonId: d.jsonId || null }));
   const sets = [bbva.txs, caixaP.txs, caixaC.txs];
-  sets.forEach((s) => categorizePending(s, DEFAULT_RULES));
+  sets.forEach((s, i) => categorizePending(s, DEFAULT_RULES, i === 0 ? 'all' : 'concepto'));
   postprocessCaixaReturns(caixaP.txs);
   const all = [
     ...sets[0].map((t, i) => ({ id: 100 + i, accountId: 1, ...t })),
@@ -262,19 +294,22 @@ test('flujo completo con los extractos de ejemplo', async () => {
     out.isPaired = true; inn.isPaired = true;
   }
 
-  const kpis = monthKPIs(all, accounts, '2025-05');
+  const kpis = monthKPIs(all, accounts, '2025-05', categories);
   assert.equal(kpis.ingresos.toFixed(2), '5030.60');
-  assert.equal(kpis.gastos.toFixed(2), '4249.60');
-  assert.equal(kpis.ahorro.toFixed(2), '781.00');
-  assert.equal(kpis.traspasosMes.toFixed(2), '1220.00');
+  // Los candidatos a traspaso sin pareja (GASTO SEMANA, MUEBLES DEL ESTE,
+  // TRASPASO PROPIO) cuentan como gasto hasta confirmarse la pareja.
+  assert.equal(kpis.gastos.toFixed(2), '5069.60');
+  assert.equal(kpis.ahorro.toFixed(2), '-39.00');
+  assert.equal(kpis.traspasosMes.toFixed(2), '400.00'); // solo la pareja -400/+400
   assert.ok(kpis.mesesColchon > 10);
 
-  const series = monthlySeries(all.filter((t) => !t.isInternal && !t.isPaired));
+  const kinds = categoryKinds(categories);
+  const series = monthlySeries(all.filter((t) => !t.isPaired), kinds);
   assert.equal(series.length, 3);
   const donut = expensesByCategoryDetail(
-    all.filter((t) => !t.isInternal && !t.isPaired), '2025-05');
+    all.filter((t) => !t.isPaired), '2025-05', kinds);
   assert.ok(donut.length >= 8);
-  assert.equal(donut[0].category, 'Personal domestico'); // PAG NOMINAS 950 + TGSS
+  assert.equal(donut[0].category, 'Personal doméstico'); // PAG NOMINAS 950 + TGSS
 
   const total = balanceEvolutionTotal(all, accounts);
   assert.ok(total.length > 10);
@@ -378,18 +413,94 @@ test('huella sin solapamientos: reimportar un rango solapado no duplica', () => 
   assert.equal(nuevos[0].concept, 'E');
 });
 
-test('CARD_CATEGORY_MAP_DEFAULTS: las categorias sin asignar no existen', () => {
-  assert.ok(CARD_CATEGORY_MAP_DEFAULTS['Ocio']);
+test('CARD_CATEGORY_MAP_DEFAULTS: valores como jsonId y sin cola', () => {
+  const categories = DEFAULT_CATEGORY_DEFS.map((d, i) => (
+    { id: i + 1, name: d.name, group: d.group, kind: d.kind, jsonId: d.jsonId || null }));
+  assert.equal(resolveBankCategory('Ocio', CARD_CATEGORY_MAP_DEFAULTS, categories), 'Ocio, deporte y hobbies');
+  assert.equal(resolveBankCategory('Salud y belleza', CARD_CATEGORY_MAP_DEFAULTS, categories), 'Salud y cuidado personal');
   assert.ok(!('No categorizable' in CARD_CATEGORY_MAP_DEFAULTS));
   assert.ok(!('Pendiente de categorizar gastos' in CARD_CATEGORY_MAP_DEFAULTS));
-  assert.ok(CARD_RECEIPT_CONCEPT === 'RECIBO MES ANTERIOR');
+  assert.equal(resolveBankCategory('No categorizable', CARD_CATEGORY_MAP_DEFAULTS, categories), null);
+  assert.equal(CARD_RECEIPT_CONCEPT === 'RECIBO MES ANTERIOR', true);
 });
 
-// --- Aprendizaje de categorias desde la tarjeta ---------------------------------
+// --- Categorias: tipos y traspasos sin pareja ------------------------------------
 
-test('DEFAULT_CATEGORIES incluye Viajes, Compras y Hogar', () => {
-  const names = DEFAULT_CATEGORIES.map(([n]) => n);
-  for (const c of ['Viajes', 'Compras', 'Hogar']) assert.ok(names.includes(c));
+test('DEFAULT_CATEGORY_DEFS incluye tipos ahorro, neutra y los grupos', () => {
+  const byId = new Map(DEFAULT_CATEGORY_DEFS.filter((d) => d.jsonId).map((d) => [d.jsonId, d]));
+  assert.equal(byId.get('inversion').kind, 'ahorro');
+  assert.equal(byId.get('traspasos').kind, 'neutra');
+  assert.equal(byId.get('alimentacion').group, 'Necesidades');
+  assert.equal(byId.get('por_clasificar').kind, 'variable');
+});
+
+test('classifyTx: ahorro no es gasto, abono resta, neutra sin pareja cuenta', () => {
+  const kinds = categoryKinds(DEFAULT_CATEGORY_DEFS.map((d) => (
+    { name: d.name, kind: d.kind, jsonId: d.jsonId })));
+  // Ahorro e inversion: excluido de ingresos y gastos.
+  assert.equal(classifyTx(tx({ amount: -200, category: 'Ahorro e inversión' }), kinds), 'ahorro');
+  assert.equal(classifyTx(tx({ amount: 200, category: 'Ahorro e inversión' }), kinds), 'ahorro');
+  // Abono en categoria de gasto: resta del gasto.
+  assert.equal(classifyTx(tx({ amount: 30, category: 'Alimentación' }), kinds), 'gasto');
+  // Ingreso clasificado como ingreso.
+  assert.equal(classifyTx(tx({ amount: 1000, category: 'Nómina' }), kinds), 'ingreso');
+  // Traspasos internos sin pareja: cuenta por su signo (por clasificar).
+  assert.equal(classifyTx(tx({ amount: -250, category: 'Traspasos internos' }), kinds), 'gasto');
+  assert.equal(classifyTx(tx({ amount: 250, category: 'Traspasos internos' }), kinds), 'ingreso');
+  // Pago de tarjeta sin pareja: excluido como traspaso a la espera.
+  assert.equal(classifyTx(tx({ amount: 231.45, isInternal: true,
+    concept: 'RECIBO MES ANTERIOR', category: 'Traspasos internos' }), kinds), 'traspaso');
+  // Sin categoria: por su signo.
+  assert.equal(classifyTx(tx({ amount: -50, category: null }), kinds), 'gasto');
+  assert.equal(classifyTx(tx({ amount: 50, category: null }), kinds), 'ingreso');
+});
+
+test('isPendingTx y effectiveFlows: cola y exclusion solo de parejas', () => {
+  const kinds = categoryKinds(DEFAULT_CATEGORY_DEFS.map((d) => (
+    { name: d.name, kind: d.kind, jsonId: d.jsonId })));
+  const accounts = [
+    { id: 1, name: 'A', type: 'personal', initialBalance: 0, isCardAccount: false },
+    { id: 2, name: 'B', type: 'personal', initialBalance: 0, isCardAccount: false },
+  ];
+  const txs = [
+    tx({ id: 1, accountId: 1, amount: -400, category: 'Traspasos internos', isInternal: true, isPaired: true }),
+    tx({ id: 2, accountId: 2, amount: 400, category: 'Traspasos internos', isInternal: true, isPaired: true }),
+    tx({ id: 3, accountId: 1, amount: -450, category: 'Traspasos internos', isInternal: true }),
+    tx({ id: 4, accountId: 1, amount: -30, category: 'Alimentación' }),
+    tx({ id: 5, accountId: 1, amount: -20, category: null }),
+  ];
+  const flows = effectiveFlows(txs, accounts);
+  // Las parejas se excluyen del flujo; los candidatos sin pareja NO.
+  assert.equal(flows.length, 3);
+  assert.equal(isPendingTx(txs[2], kinds), true); // traspaso sin pareja -> cola
+  assert.equal(isPendingTx(txs[3], kinds), false);
+  assert.equal(isPendingTx(txs[4], kinds), true);
+  assert.equal(isPendingTx(txs[0], kinds), false);
+});
+
+test('findPairCandidates: los candidatos por etiqueta SI se emparejan', () => {
+  const txs = [
+    tx({ id: 1, accountId: 1, date: '2025-05-05', amount: -450, concept: 'Transferencia realizada', detail: 'GASTO SEMANA', isInternal: true }),
+    tx({ id: 2, accountId: 2, date: '2025-05-06', amount: 450, concept: 'TRANSFERENCIAS RECIBIDAS' }),
+  ];
+  const { clear } = findPairCandidates(txs, []);
+  assert.equal(clear.length, 1);
+  assert.deepEqual([clear[0][0].id, clear[0][1].id], [1, 2]);
+});
+
+test('mes con ahorro e inversion: el KPI no lo cuenta como gasto', () => {
+  const accounts = [{ id: 1, name: 'A', type: 'personal', initialBalance: 0, isCardAccount: false }];
+  const categories = DEFAULT_CATEGORY_DEFS.map((d, i) => (
+    { id: i + 1, name: d.name, group: d.group, kind: d.kind, jsonId: d.jsonId || null }));
+  const txs = [
+    tx({ date: '2025-05-02', concept: 'NOMINA', amount: 2000, category: 'Nómina' }),
+    tx({ date: '2025-05-03', concept: 'KRAKEN EXCHANGE', amount: -300, category: 'Ahorro e inversión' }),
+    tx({ date: '2025-05-04', concept: 'MERCADONA', amount: -100, category: 'Alimentación' }),
+  ];
+  const kpis = monthKPIs(txs, accounts, '2025-05', categories);
+  assert.equal(kpis.gastos, 100);
+  assert.equal(kpis.ingresos, 2000);
+  assert.equal(kpis.ahorro, 1900);
 });
 
 test('normalizeMerchant: sin numeros ni signos, espacios unicos', () => {

@@ -160,6 +160,8 @@ function toast(msg, ok = true) {
 async function renderPanel(main) {
   const accounts = await store.listAccounts();
   const allTxs = await store.listTransactions();
+  const categories = await store.getAll('categories');
+  const kinds = core.categoryKinds(categories);
   title(main, '📊 Panel', 'Hogar · propietarios · Común — siempre sin traspasos internos');
 
   if (!allTxs.length) {
@@ -200,7 +202,7 @@ async function renderPanel(main) {
     if (currentSel && months.includes(currentSel)) monthSel.value = currentSel;
     const month = monthSel.value || months[months.length - 1];
 
-    const kpis = core.monthKPIs(viewTxs, viewAccounts, month);
+    const kpis = core.monthKPIs(viewTxs, viewAccounts, month, categories);
     container.appendChild(kpiGrid(kpis));
 
     container.appendChild(card('', h('p', { class: 'hint' },
@@ -214,12 +216,13 @@ async function renderPanel(main) {
     const g1div = h('div', {});
     g1.appendChild(g1div);
     container.appendChild(g1);
+    const series = core.monthlySeries(flows, kinds);
     barLineChart(g1div,
-      core.monthlySeries(flows).map((s) => s.month),
+      series.map((s) => s.month),
       [
-        { name: 'Ingresos', values: core.monthlySeries(flows).map((s) => s.Ingresos), color: '#2e7d32' },
-        { name: 'Gastos', values: core.monthlySeries(flows).map((s) => s.Gastos), color: '#c62828' },
-        { name: 'Ahorro', values: core.monthlySeries(flows).map((s) => s.Ahorro), type: 'line', color: '#1565c0' },
+        { name: 'Ingresos', values: series.map((s) => s.Ingresos), color: '#2e7d32' },
+        { name: 'Gastos', values: series.map((s) => s.Gastos), color: '#c62828' },
+        { name: 'Ahorro', values: series.map((s) => s.Ahorro), type: 'line', color: '#1565c0' },
       ]);
 
     // Grafico 2: donut de categorias del mes.
@@ -227,7 +230,7 @@ async function renderPanel(main) {
     const g2div = h('div', {});
     g2.appendChild(g2div);
     container.appendChild(g2);
-    const donut = core.expensesByCategoryDetail(flows, month);
+    const donut = core.expensesByCategoryDetail(flows, month, kinds);
     donutChart(g2div,
       donut.map((d) => d.category + (d.subcategory ? ` / ${d.subcategory}` : '')),
       donut.map((d) => d.gasto));
@@ -469,8 +472,10 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
   }
   for (const w of warnings) area.appendChild(h('div', { class: 'hint' }, '· ' + w));
 
-  // Auto-categorizacion.
-  core.categorizePending(txs, await store.getAll('rules'));
+  // Auto-categorizacion con el motor de reglas. BBVA cuenta busca en
+  // Concepto+Movimiento; CaixaBank y tarjeta solo en Concepto.
+  const searchMode = meta.banco === 'BBVA' ? 'all' : 'concepto';
+  core.categorizePending(txs, await store.getAll('rules'), searchMode);
   if (meta.banco === 'CaixaBank') core.postprocessCaixaReturns(txs);
 
   // Sugerencia por categoria BBVA de la tarjeta (solo si la regla no aplico).
@@ -479,9 +484,10 @@ async function reviewAndSave(account, txs, meta, warnings, area, sourceName) {
       ...core.CARD_CATEGORY_MAP_DEFAULTS,
       ...((await store.getMeta('cardCategoryMap')) || {}),
     };
+    const categories = await store.getAll('categories');
     for (const tx of txs) {
-      if (tx.categoria_banco && tx.category == null && cardMap[tx.categoria_banco]) {
-        tx.category = cardMap[tx.categoria_banco];
+      if (tx.categoria_banco && tx.category == null) {
+        tx.category = core.resolveBankCategory(tx.categoria_banco, cardMap, categories);
       }
     }
   }
@@ -600,6 +606,15 @@ async function runPostImport() {
 // Reglas aprendidas desde la tarjeta BBVA
 // ---------------------------------------------------------------------------
 
+/** Modo de busqueda de reglas para una cuenta: CaixaBank y tarjeta solo
+ * Concepto; BBVA cuenta Concepto+Movimiento. */
+function searchModeForAccount(account) {
+  if (!account) return 'all';
+  return (account.isCardAccount || account.format === 'bbva-tarjeta' ||
+    account.format === 'caixa-csv' || account.bank === 'CaixaBank')
+    ? 'concepto' : 'all';
+}
+
 /** Guarda una regla aprendida (origen 'tarjeta', prioridad 60: por debajo de
  * las manuales del usuario y por encima de las genericas) y la aplica a lo ya
  * guardado: pendientes de todas las cuentas y movimientos de tarjeta con
@@ -611,12 +626,14 @@ async function acceptCardRule(row) {
   await store.put('rules', {
     id: rules.reduce((m, r) => Math.max(m, r.id), 0) + 1,
     keyword: row.name, field: 'all', category: row.category,
-    kind: 'gasto', isFixed: 0, priority: 60, origin: 'tarjeta',
+    kind: 'variable', isFixed: 0, priority: 60, origin: 'tarjeta',
   });
   const updated = await store.getAll('rules');
+  const accounts = await store.listAccounts();
+  const modeByAccount = new Map(accounts.map((a) => [a.id, searchModeForAccount(a)]));
   for (const t of await store.listTransactions()) {
     if (t.category != null && !t.categoria_banco) continue;
-    const match = core.applyRules(t.concept, t.detail, updated);
+    const match = core.applyRules(t.concept, t.detail, updated, modeByAccount.get(t.accountId) || 'all');
     if (match && (t.category == null || match.origin === 'tarjeta') &&
         t.category !== match.category) {
       await store.updateTransaction(t.id, {
@@ -633,11 +650,8 @@ async function showCardSuggestions(area) {
   area.innerHTML = '';
   const cardTxs = (await store.listTransactions()).filter((t) => t.categoria_banco);
   const suggestions = core.cardMerchantSuggestions(cardTxs);
-  const categories = (await store.getAll('categories')).filter((c) => c.kind === 'gasto');
-  const cardMap = {
-    ...core.CARD_CATEGORY_MAP_DEFAULTS,
-    ...((await store.getMeta('cardCategoryMap')) || {}),
-  };
+  const categories = (await store.getAll('categories'))
+    .filter((c) => ['fijo', 'variable'].includes(c.kind));
   const sugCard = card('', h('h2', {}, 'Reglas sugeridas desde la tarjeta'),
     h('p', { class: 'hint' },
       'Un comercio aceptado crea una regla (origen tarjeta) que se aplica a todas las cuentas, presentes y futuras. Las reglas manuales tienen prioridad sobre estas.'));
@@ -649,9 +663,18 @@ async function showCardSuggestions(area) {
     area.appendChild(sugCard);
     return;
   }
-  const rows = suggestions.map((s) => ({
-    ...s, category: cardMap[s.categoriaBanco] || '',
-  }));
+  // Categoria propuesta: resuelve el mapa (ids o nombres) sobre las categorias.
+  const rows = suggestions.map((s) => ({ ...s, category: '' }));
+  {
+    const map = {
+      ...core.CARD_CATEGORY_MAP_DEFAULTS,
+      ...((await store.getMeta('cardCategoryMap')) || {}),
+    };
+    const allCats = await store.getAll('categories');
+    for (const row of rows) {
+      row.category = core.resolveBankCategory(row.categoriaBanco, map, allCats) || '';
+    }
+  }
   for (const row of rows) {
     const sel = h('select', { class: 'select' }, [
       h('option', { value: '' }, '\u2014 sin regla \u2014'),
@@ -698,35 +721,51 @@ async function showCardSuggestions(area) {
 
 async function renderPendientes(main) {
   const categories = await store.getAll('categories');
+  const kinds = core.categoryKinds(categories);
   const allTxs = await store.listTransactions();
   const accounts = await store.listAccounts();
-  const pending = allTxs
-    .filter((t) => !t.category && !t.isInternal && !t.isPaired)
-    .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
-  title(main, '🏷️ Pendientes de clasificar',
-    pending.length ? `${pending.length} movimientos sin categoría. La palabra clave se guarda como regla.` : '');
 
-  if (!pending.length) {
+  // Calidad de clasificacion: porcentaje de movimientos con categoria valida
+  // (sin traspasos confirmados ni candidatos a traspaso sin pareja).
+  const flows = core.effectiveFlows(allTxs, accounts);
+  const pendings = flows.filter((t) => core.isPendingTx(t, kinds))
+    .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+  const classified = flows.length - pendings.length;
+  const pct = flows.length ? Math.round((classified / flows.length) * 100) : 100;
+
+  title(main, '🏷️ Pendientes de clasificar', '');
+  const quality = card('', h('h2', {}, 'Calidad de clasificación'),
+    h('p', { class: 'hint' }, 'Sobre los movimientos que cuentan en ingresos y gastos (sin traspasos confirmados).'));
+  quality.appendChild(h('p', { class: 'kpi-value' },
+    `${pct}% automático`, ));
+  quality.appendChild(h('p', { class: 'hint' },
+    `${classified} de ${flows.length} movimientos clasificados. La cola de abajo está ordenada por importe; la regla que guardes se aplica desde entonces.`));
+  main.appendChild(quality);
+
+  if (!pendings.length) {
     main.appendChild(card('', h('p', {}, 'Todo categorizado. 🎉')));
     return;
   }
-  for (const txObj of pending.slice(0, 50)) {
+  main.appendChild(h('p', { class: 'subtitle' },
+    `${pendings.length} por revisar. También aparecen aquí los traspasos internos sin pareja confirmada: emparejalos en 🔁 Traspasos o reclasifícalos.`));
+  for (const txObj of pendings.slice(0, 50)) {
     const account = accounts.find((a) => a.id === txObj.accountId);
+    const kindOptions = txObj.amount >= 0 ? ['ingreso'] : ['fijo', 'variable'];
     const sel = h('select', { class: 'select' },
-      categories.filter((c) => c.kind === (txObj.amount >= 0 ? 'ingreso' : 'gasto'))
+      categories.filter((c) => kindOptions.includes(c.kind))
         .map((c) => h('option', { value: c.name }, c.name)));
     const kw = h('input', { class: 'input', placeholder: 'Regla: palabra clave (opcional)' });
     const btn = h('button', { class: 'btn' }, 'Guardar');
     btn.addEventListener('click', async () => {
       const category = sel.value;
       const catInfo = categories.find((c) => c.name === category);
-      await store.updateTransaction(txObj.id, { category, isFixed: catInfo ? catInfo.isFixed : null });
+      await store.updateTransaction(txObj.id, { category, isFixed: catInfo && catInfo.kind === 'fijo' ? 1 : 0 });
       if (kw.value.trim()) {
         const rules = await store.getAll('rules');
         await store.put('rules', {
           id: rules.reduce((m, r) => Math.max(m, r.id), 0) + 1,
           keyword: kw.value.trim(), field: 'all', category,
-          kind: catInfo ? catInfo.kind : 'gasto', isFixed: catInfo ? catInfo.isFixed : null,
+          kind: catInfo ? catInfo.kind : 'variable', isFixed: catInfo && catInfo.kind === 'fijo' ? 1 : 0,
           priority: 50,
         });
       }
@@ -737,7 +776,9 @@ async function renderPendientes(main) {
       h('div', { class: 'tx-row' }, [
         h('div', { class: 'tx-main' }, [
           h('span', { class: 'tx-concept' }, txObj.concept || txObj.detail || '(sin detalle)'),
-          h('span', { class: 'tx-sub' }, `${core.fmtDateEs(txObj.date)} · ${account ? account.name : ''}`),
+          h('span', { class: 'tx-sub' },
+            `${core.fmtDateEs(txObj.date)} · ${account ? account.name : ''}` +
+            `${txObj.category ? ' · ahora: ' + txObj.category : ''}`),
         ]),
         h('span', { class: 'tx-amount ' + (txObj.amount >= 0 ? 'pos' : 'neg') }, core.signEur(txObj.amount) + ' €'),
       ]),
@@ -921,10 +962,11 @@ async function renderMas(main) {
     [nName, nBank, nIban, nType, nOwner, nFormat, nInitial, createBtn]));
   main.appendChild(accCard);
 
-  // Importar configuracion: JSON con cuentas y etiquetas de traspaso.
+  // Importar configuracion: JSON con cuentas, etiquetas, categorias, reglas
+  // y mapa de categoria del banco.
   const cfgCard = card('', h('h2', {}, 'Importar configuración'),
     h('p', { class: 'hint' },
-      'JSON con "cuentas" (nombre, banco, tipo personal/común/ahorro/tarjeta, propietario, formato bbva-excel/caixa-csv/bbva-tarjeta, iban, titulares, saldo_inicial) y "etiquetas_traspaso" (texto, tratamiento interno/gasto). Se fusiona con lo existente sin duplicar.'));
+      'JSON con "cuentas", "etiquetas_traspaso", "categorias" (id, nombre, grupo, tipo ingreso/fijo/variable/ahorro/neutra), "reglas" (categoria + lista "contiene"; sin * = palabra o frase completa, con * final = inicio de palabra) y "mapa_categoria_banco". Ejemplo en el repo: docs/config-categorias.json. Se fusiona con lo existente sin duplicar; tus datos reales solo viven en este navegador.'));
   const cfgInput = h('input', { type: 'file', accept: '.json,application/json', class: 'file-input' });
   cfgInput.addEventListener('change', async () => {
     if (!cfgInput.files[0]) return;
@@ -932,8 +974,10 @@ async function renderMas(main) {
       const config = JSON.parse(await cfgInput.files[0].text());
       const s = await store.mergeConfiguration(config);
       await runPostImport();
-      toast(`Configuración: ${s.cuentasCreadas} cuentas creadas, ${s.cuentasActualizadas} actualizadas, ` +
-        `${s.etiquetasAnadidas} etiquetas añadidas, ${s.etiquetasActualizadas} actualizadas`);
+      toast(`Configuración: ${s.cuentasCreadas} cuentas creadas y ${s.cuentasActualizadas} actualizadas · ` +
+        `${s.categoriasCreadas} categorías creadas y ${s.categoriasActualizadas} actualizadas · ` +
+        `${s.reglasAnadidas} reglas añadidas (${s.reglasOmitidas} omitidas por existir) · ` +
+        `${s.etiquetasAnadidas + s.etiquetasActualizadas} etiquetas · ${s.mapaActualizados} entradas de mapa`);
       render();
     } catch (err) {
       toast('Configuración no válida: ' + err.message, false);
@@ -942,6 +986,69 @@ async function renderMas(main) {
   });
   cfgCard.appendChild(cfgInput);
   main.appendChild(cfgCard);
+
+  // Categorias: editar nombre, grupo y tipo; anadir y borrar.
+  const KINDS = [
+    ['variable', 'variable'], ['fijo', 'fijo (gasto recurrente)'],
+    ['ingreso', 'ingreso'], ['ahorro', 'ahorro (no cuenta como gasto)'],
+    ['neutra', 'neutra (solo con pareja: traspaso interno)'],
+  ];
+  const cats = (await store.getAll('categories'))
+    .sort((a, b) => (a.group || '').localeCompare(b.group || '') || a.name.localeCompare(b.name));
+  const catCard = card('', h('h2', {}, `Categorías (${cats.length})`),
+    h('p', { class: 'hint' },
+      'El tipo decide cómo cuenta cada movimiento: fijo/variable son gastos, ingreso suma a ingresos, ahorro no cuenta como gasto y neutra solo se excluye si el traspaso tiene pareja.'));
+  for (const c of cats) {
+    const nameIn = h('input', { class: 'input', value: c.name });
+    const groupIn = h('input', { class: 'input', value: c.group || '', placeholder: 'Grupo' });
+    const kindSel = h('select', { class: 'select' },
+      KINDS.map(([v, label]) => h('option', { value: v }, label)));
+    kindSel.value = c.kind || 'variable';
+    const save = h('button', { class: 'btn small' }, '💾');
+    save.addEventListener('click', async () => {
+      if (!nameIn.value.trim()) { toast('El nombre no puede quedar vacío', false); return; }
+      await store.put('categories', {
+        ...c, name: nameIn.value.trim(), group: groupIn.value.trim(),
+        kind: kindSel.value, isFixed: kindSel.value === 'fijo' ? 1 : 0,
+      });
+      toast('Categoría guardada');
+      render();
+    });
+    const del = h('button', { class: 'btn small ghost' }, '✕');
+    del.addEventListener('click', async () => {
+      const used = (await store.getAll('transactions')).some((t) => t.category === c.name);
+      if (!confirm(`¿Eliminar la categoría '${c.name}'?` +
+        (used ? ' ATENCIÓN: hay movimientos con esta categoría; quedarán sin categoría válida.' : ''))) return;
+      await store.del('categories', c.id);
+      toast('Categoría eliminada');
+      render();
+    });
+    catCard.appendChild(h('div', { class: 'tx-row' }, [
+      h('div', { class: 'form-inline' }, [nameIn, groupIn, kindSel]),
+      h('div', { class: 'btn-row' }, [save, del]),
+    ]));
+  }
+  const newName = h('input', { class: 'input', placeholder: 'Nueva categoría' });
+  const newGroup = h('input', { class: 'input', placeholder: 'Grupo' });
+  const newKind = h('select', { class: 'select' }, KINDS.map(([v, label]) => h('option', { value: v }, label)));
+  const addCat = h('button', { class: 'btn' }, 'Añadir categoría');
+  addCat.addEventListener('click', async () => {
+    if (!newName.value.trim()) return;
+    const all = await store.getAll('categories');
+    if (all.some((c) => core.normalizeText(c.name) === core.normalizeText(newName.value))) {
+      toast('Ya existe una categoría con ese nombre', false);
+      return;
+    }
+    await store.put('categories', {
+      id: all.reduce((m, c) => Math.max(m, c.id), 0) + 1,
+      name: newName.value.trim(), group: newGroup.value.trim(),
+      kind: newKind.value, isFixed: newKind.value === 'fijo' ? 1 : 0,
+    });
+    toast('Categoría creada');
+    render();
+  });
+  catCard.appendChild(h('div', { class: 'form' }, [newName, newGroup, newKind, addCat]));
+  main.appendChild(catCard);
 
   // Copia de seguridad.
   const backupCard = card('', h('h2', {}, 'Copia de seguridad'),
@@ -1002,14 +1109,16 @@ async function renderMas(main) {
   // Reglas.
   const rules = await store.getAll('rules');
   const rulesCard = card('', h('h2', {}, `Reglas de categorización (${rules.length})`),
-    h('p', { class: 'hint' }, 'Palabra clave (sobre texto en mayúsculas y sin tildes) → categoría.'));
-  for (const r of rules.sort((a, b) => a.priority - b.priority)) {
+    h('p', { class: 'hint' },
+      'Patrón sobre el texto normalizado (mayúsculas, sin tildes, sin números ni signos). Sin * la palabra o frase debe coincidir completa; con * final coincide como inicio de palabra (TRASPASO* encaja con TRASPASO PROPIO). Se evalúan por prioridad y gana la primera que coincide: manual (50) > tarjeta (60) > configuración (70).'));
+  for (const r of rules.sort((a, b) => a.priority - b.priority || a.id - b.id)) {
     const del = h('button', { class: 'btn small ghost' }, '✕');
     del.addEventListener('click', async () => { await store.del('rules', r.id); render(); });
     rulesCard.appendChild(h('div', { class: 'tx-row' }, [
       h('div', { class: 'tx-main' }, [
         h('span', { class: 'tx-concept' }, r.keyword),
-        h('span', { class: 'tx-sub' }, `→ ${r.category} (${r.kind})`),
+        h('span', { class: 'tx-sub' },
+          `→ ${r.category} · prioridad ${r.priority}${r.origin ? ' · ' + r.origin : ''}`),
       ]),
       del,
     ]));
@@ -1035,7 +1144,8 @@ async function renderMas(main) {
         h('option', { value: '' }, '\u2014 sin asignar (Pendientes) \u2014'),
         ...catNames.map((n) => h('option', { value: n }, n)),
       ]);
-      sel.value = cardMap[bankCat] || '';
+      sel.value = core.resolveBankCategory(bankCat, cardMap,
+        await store.getAll('categories')) || '';
       sel.addEventListener('change', async () => {
         const m = (await store.getMeta('cardCategoryMap')) || {};
         m[bankCat] = sel.value;

@@ -126,6 +126,18 @@ export function validateBalanceChain(txs, firstBalanceExpected = null) {
   return warnings;
 }
 
+/**
+ * Normalizacion para el motor de reglas: como normalizeText pero ademas sin
+ * digitos ni signos (solo letras, espacios y el comodin '*'). Se aplica por
+ * igual al patron y al texto buscado.
+ */
+export function normalizeRuleText(value) {
+  let text = normalizeText(value);
+  text = text.replace(/\d+/g, ' ');
+  text = text.replace(/[^A-Z*]+/g, ' ');
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 export function fmtEur(value) {
   return value.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
 }
@@ -301,17 +313,31 @@ export function sortTxs(txs) {
 export const CARD_RECEIPT_CONCEPT = 'RECIBO MES ANTERIOR';
 
 /** Categorias que asigna BBVA en la tarjeta -> categoria propia sugerida.
- * Editable en Ajustes (se guarda en IndexedDB); las reglas tienen prioridad. */
+ * El valor es el jsonId de la categoria propia (o su nombre en bases antiguas);
+ * se resuelve con resolveBankCategory. Editable en Ajustes (IndexedDB); las
+ * reglas del usuario tienen prioridad. 'No categorizable' y 'Pendiente de
+ * categorizar gastos' no estan: van a la cola de pendientes. */
 export const CARD_CATEGORY_MAP_DEFAULTS = {
-  'Ocio': 'Ocio',
-  'Compras': 'Compras',
-  'Transporte': 'Transporte',
-  'Hogar': 'Hogar',
-  'Viajes': 'Viajes',
-  'Salud y belleza': 'Salud',
-  'Efectivo y servicios bancarios': 'Comisiones',
-  'Asociaciones y organizaciones': 'Otros gastos',
+  'Ocio': 'ocio',
+  'Compras': 'compras',
+  'Transporte': 'transporte',
+  'Hogar': 'vivienda',
+  'Viajes': 'viajes',
+  'Salud y belleza': 'salud',
+  'Efectivo y servicios bancarios': 'comisiones',
+  'Asociaciones y organizaciones': 'regalos',
 };
+
+/** Resuelve el valor del mapa (jsonId o nombre) al nombre real de la categoria
+ * existente. Devuelve null si no existe o si apunta a 'Por clasificar'. */
+export function resolveBankCategory(bankCat, map, categories) {
+  const target = map ? map[bankCat] : null;
+  if (!target) return null;
+  if (String(target) === 'por_clasificar' || normalizeText(target) === 'POR CLASIFICAR') return null;
+  const cat = (categories || []).find((c) => c.name === target ||
+    (c.jsonId && String(c.jsonId) === String(target)));
+  return cat ? cat.name : null;
+}
 
 function cardHeaderNames(rows) {
   return rows.map((row) => row.map((c) => normalizeText(cellText(c))));
@@ -404,7 +430,7 @@ export function parseBBVACard(rows) {
 export function matchCardReceipts(allTxs) {
   const charges = allTxs.filter((t) => !t.isPaired && t.amount < 0 &&
     normalizeText(t.concept).startsWith(CARD_CHARGE_CONCEPT));
-  const receipts = allTxs.filter((t) => !t.isPaired && !t.isInternal && t.amount > 0 &&
+  const receipts = allTxs.filter((t) => !t.isPaired && t.amount > 0 &&
     normalizeText(t.concept).includes(CARD_RECEIPT_CONCEPT));
   const pairs = [];
   for (const receipt of receipts) {
@@ -568,58 +594,126 @@ export function parseCaixaBank(text) {
 // Categorias y reglas (semilla)
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_CATEGORIES = [
-  ['Vivienda', 'gasto', 1], ['Suministros', 'gasto', 1], ['Supermercado', 'gasto', 0],
-  ['Transporte', 'gasto', 0], ['Salud', 'gasto', 0], ['Ocio', 'gasto', 0],
-  ['Restauracion', 'gasto', 0], ['Suscripciones', 'gasto', 1], ['Seguros', 'gasto', 1],
-  ['Impuestos', 'gasto', 1], ['Prestamos', 'gasto', 1], ['Comisiones', 'gasto', 1],
-  ['Educacion', 'gasto', 0], ['Ropa', 'gasto', 0], ['Personal domestico', 'gasto', 1],
-  ['Viajes', 'gasto', 0], ['Compras', 'gasto', 0], ['Hogar', 'gasto', 0],
-  ['Otros gastos', 'gasto', 0], ['Tarjeta (sin detalle)', 'gasto', 0],
-  ['Nomina', 'ingreso', 1], ['Otros ingresos', 'ingreso', 0],
+/**
+ * Categorias con el modelo del JSON de configuracion: id (jsonId), nombre,
+ * grupo y tipo (ingreso / fijo / variable / ahorro / neutra).
+ * - 'ahorro' (Ahorro e inversion) no cuenta como gasto.
+ * - 'neutra' (Traspasos internos) solo se confirma con pareja entre cuentas
+ *   propias; sin pareja el movimiento pasa a Por clasificar.
+ */
+export const DEFAULT_CATEGORY_DEFS = [
+  { jsonId: 'nomina', name: 'Nómina', group: 'Ingresos', kind: 'ingreso' },
+  { jsonId: 'otros_trabajo', name: 'Otros pagos del trabajo', group: 'Ingresos', kind: 'ingreso' },
+  { jsonId: 'ingresos_terceros', name: 'Transferencias y Bizum recibidos', group: 'Ingresos', kind: 'ingreso' },
+  { jsonId: 'vivienda', name: 'Vivienda y hogar', group: 'Necesidades', kind: 'variable' },
+  { jsonId: 'suministros', name: 'Suministros y comunicaciones', group: 'Necesidades', kind: 'fijo' },
+  { jsonId: 'alimentacion', name: 'Alimentación', group: 'Necesidades', kind: 'variable' },
+  { jsonId: 'transporte', name: 'Transporte y vehículo', group: 'Necesidades', kind: 'variable' },
+  { jsonId: 'salud', name: 'Salud y cuidado personal', group: 'Necesidades', kind: 'variable' },
+  { jsonId: 'educacion', name: 'Educación y familia', group: 'Necesidades', kind: 'variable' },
+  { jsonId: 'seguros', name: 'Seguros', group: 'Necesidades', kind: 'fijo' },
+  { jsonId: 'impuestos', name: 'Impuestos y tasas', group: 'Necesidades', kind: 'fijo' },
+  { jsonId: 'prestamos', name: 'Préstamos y deudas', group: 'Necesidades', kind: 'fijo' },
+  { jsonId: 'personal_domestico', name: 'Personal doméstico', group: 'Necesidades', kind: 'fijo' },
+  { jsonId: 'comisiones', name: 'Comisiones bancarias', group: 'Necesidades', kind: 'fijo' },
+  { jsonId: 'trabajo_profesional', name: 'Trabajo y cuotas profesionales', group: 'Necesidades', kind: 'variable' },
+  { jsonId: 'restauracion', name: 'Restauración y cafés', group: 'Estilo de vida', kind: 'variable' },
+  { jsonId: 'ocio', name: 'Ocio, deporte y hobbies', group: 'Estilo de vida', kind: 'variable' },
+  { jsonId: 'compras', name: 'Compras (ropa, online, otros)', group: 'Estilo de vida', kind: 'variable' },
+  { jsonId: 'suscripciones', name: 'Suscripciones y servicios digitales', group: 'Estilo de vida', kind: 'fijo' },
+  { jsonId: 'viajes', name: 'Viajes y vacaciones', group: 'Estilo de vida', kind: 'variable' },
+  { jsonId: 'mascotas', name: 'Mascotas', group: 'Estilo de vida', kind: 'variable' },
+  { jsonId: 'regalos', name: 'Regalos y donaciones', group: 'Estilo de vida', kind: 'variable' },
+  { jsonId: 'efectivo', name: 'Efectivo (retiradas sin detalle)', group: 'Estilo de vida', kind: 'variable' },
+  { jsonId: 'transferencias_personas', name: 'Transferencias a personas (revisar)', group: 'Por revisar', kind: 'variable' },
+  { jsonId: 'inversion', name: 'Ahorro e inversión', group: 'Ahorro', kind: 'ahorro' },
+  { jsonId: 'traspasos', name: 'Traspasos internos', group: 'Neutras', kind: 'neutra' },
+  { jsonId: 'por_clasificar', name: 'Por clasificar', group: 'Por revisar', kind: 'variable' },
+  { name: 'Tarjeta (sin detalle)', group: 'Por revisar', kind: 'variable' },
 ];
 
-export const DEFAULT_RULES = [
-  ['ABONO DE NOMINA', 'concepto', 'Nomina', 'ingreso', 1],
-  ['PAG NOMINAS', 'concepto', 'Personal domestico', 'gasto', 1],
-  ['TGSS.COTIZACION', 'all', 'Personal domestico', 'gasto', 1],
-  ['AMORTIZACION', 'all', 'Prestamos', 'gasto', 1],
-  ['COMISION', 'concepto', 'Comisiones', 'gasto', 1],
-  ['IMPUESTO', 'all', 'Impuestos', 'gasto', 1],
-  ['HACIENDA', 'all', 'Impuestos', 'gasto', 1],
-  ['SEGURO', 'all', 'Seguros', 'gasto', 1],
-  ['ADEUDO DIRECTO SEPA', 'concepto', 'Otros gastos', 'gasto', 1],
-  ['RECIBO SEPA', 'concepto', 'Otros gastos', 'gasto', 1],
-  ['MERCADONA', 'all', 'Supermercado', 'gasto', 0],
-  ['DIA', 'all', 'Supermercado', 'gasto', 0],
-  ['CARREFOUR', 'all', 'Supermercado', 'gasto', 0],
-  ['LIDL', 'all', 'Supermercado', 'gasto', 0],
-  ['ALCAMPO', 'all', 'Supermercado', 'gasto', 0],
-  ['CONSUM', 'all', 'Supermercado', 'gasto', 0],
-  ['GASOLINERA', 'all', 'Transporte', 'gasto', 0],
-  ['REPSOL', 'all', 'Transporte', 'gasto', 0],
-  ['CERCANIAS', 'all', 'Transporte', 'gasto', 0],
-  ['METRO', 'all', 'Transporte', 'gasto', 0],
-  ['FARMACIA', 'all', 'Salud', 'gasto', 0],
-  ['NETFLIX', 'all', 'Suscripciones', 'gasto', 1],
-  ['SPOTIFY', 'all', 'Suscripciones', 'gasto', 1],
-  ['MOVISTAR', 'all', 'Suministros', 'gasto', 1],
-  ['VODAFONE', 'all', 'Suministros', 'gasto', 1],
-  ['IBERDROLA', 'all', 'Suministros', 'gasto', 1],
-  ['ENDESA', 'all', 'Suministros', 'gasto', 1],
-  ['ALQUILER', 'all', 'Vivienda', 'gasto', 1],
-  ['COMUNIDAD', 'all', 'Vivienda', 'gasto', 1],
-  ['COLEGIO', 'all', 'Educacion', 'gasto', 0],
-  ['GUARDERIA', 'all', 'Educacion', 'gasto', 0],
-  ['ZARA', 'all', 'Ropa', 'gasto', 0],
-  ['H&M', 'all', 'Ropa', 'gasto', 0],
-  ['MCDONALD', 'all', 'Restauracion', 'gasto', 0],
-  ['TELEPIZZA', 'all', 'Restauracion', 'gasto', 0],
-  ['GLOVO', 'all', 'Restauracion', 'gasto', 0],
-  ['CINE', 'all', 'Ocio', 'gasto', 0],
-  ['TRAUMATOLOGO', 'all', 'Salud', 'gasto', 0],
-].map(([keyword, field, category, kind, isFixed], i) => (
-  { keyword, field, category, kind, isFixed, priority: 100 + i }));
+// Reglas genericas del JSON de ejemplo (docs/config-categorias.json), ya
+// ficticias: sin etiquetas de traspaso personales ni nombres propios (esos se
+// importan desde Ajustes y viven solo en IndexedDB). Prioridad 70: debajo de
+// las reglas manuales (50) y de las aprendidas de la tarjeta (60).
+const JSON_RULES = [
+  ['traspasos', ['TRASPASO*', 'TRANSF A SU FAVOR', 'RECIBO MES ANTERIOR', 'RECIBO TARJETA CREDITO']],
+  ['nomina', ['ABONO DE NOMINA']],
+  ['restauracion', ['VENDING', 'EASY VENDING']],
+  ['impuestos', ['IMPUESTO*', 'AYTO', 'AGENCIA TRIBUTARIA', 'AGENCIA ESTATAL*', 'DGT', 'NRC',
+    'RECAUDACION', 'TRIBUT*', 'MULTA*']],
+  ['prestamos', ['AMORTIZACION', 'PRESTAMO*', 'HIPOTECA*']],
+  ['personal_domestico', ['PAG NOMINAS', 'TGSS', 'SEGURIDAD SOCIAL']],
+  ['seguros', ['SEGURO*', 'SEG TRIMESTRAL', 'ESTARSEGURO', 'MAPFRE', 'AXA', 'ALLIANZ', 'MUTUA*']],
+  ['comisiones', ['COMISION*']],
+  ['efectivo', ['REINT*', 'REINTEGRO*', 'CAJERO*', 'RET EFECTIVO*', 'PRECIO REINT*']],
+  ['inversion', ['KRAKEN EXCHANGE', 'VANGUARD', 'BROKER*', 'DEGIRO', 'MYINVESTOR', 'INDEXA',
+    'FONDO*', 'KRAKEN*']],
+  ['suministros', ['IBERDROLA', 'CURENERG*', 'CANAL DE ISABEL', 'NATURGY', 'ENDESA', 'REPSOL LUZ',
+    'O MOVIL', 'O FIBRA', 'MOVISTAR', 'VODAFONE', 'ORANGE', 'DIGI', 'YOIGO', 'MASMOVIL', 'LOWI',
+    'AGUA*', 'GAS NATURAL']],
+  ['suscripciones', ['SPOTIFY*', 'NETFLIX', 'HBO', 'DISNEY*', 'DAZN', 'GOOGLE*', 'APPLE*', 'ICLOUD',
+    'YOUTUBE', 'AMAZON PRIME', 'AMAZON MUSIC', 'PRIME VIDEO', 'TWITCH', 'PATREON', 'GRUPOS MEDIA']],
+  ['viajes', ['AIRBNB', 'BOOKING', 'HOTEL*', 'PENTAHOTEL*', 'HOLIDAY INN', 'RYANAIR', 'VUELING',
+    'IBERIA', 'EASYJET', 'AEROPUERTO*', 'AIRPORT*', 'BARAJAS', 'AVOLTA', 'TRENES COM',
+    'NATIONAL EXPRESS', 'CASA RURAL', 'INTERMODAL', 'RENTACAR', 'BONIFICACION PACK VIAJES',
+    'WH SMITH', 'HOSTAL*', 'CAMPING*', 'VIAJE*']],
+  ['mascotas', ['VETERINARI*', 'TIENDANIMAL', 'PERRITOS', 'MASKOKOTA', 'PIENSO*']],
+  ['salud', ['FARMACIA*', 'CLINICA*', 'HOSPITAL*', 'DENTAL*', 'DENTIST*', 'FISIOTERAPIA', 'OPTICA*',
+    'PSICOTECNICO', 'GAFAS', 'PELUQUERIA*', 'ESTETICA', 'MEDIC*', 'OSTEO*', 'PODOLOG*', 'FISIO*']],
+  ['educacion', ['COLEG*', 'COLE', 'CURSO*', 'ACADEMIA*', 'GUARDERIA*', 'EXCURSION*',
+    'GRANJA ESCUELA', 'ESCUELA*', 'EXTRAESCOLAR*', 'AMPA', 'UNIVERSIDAD*', 'MATRICULA*']],
+  ['trabajo_profesional', ['COLEGIADO', 'COLEGIO OFICIAL', 'CUOTA COLEGIAL']],
+  ['transporte', ['REPSOL', 'WAYLET', 'SHELL', 'CEPSA', 'GALP', 'BP', 'GASOLINER*', 'GASOIL',
+    'GASOLEO', 'UBER', 'CABIFY', 'TAXI*', 'FREE NOW', 'CRTM', 'APP CRTM', 'RENFE*', 'TREN',
+    'TRENES', 'METRO', 'AUTOBUS*', 'PARKING*', 'APARCAMIENTO*', 'PEAJE*', 'TALLER*', 'MOTOR',
+    'ITV', 'NEUMATIC*', 'ALSA', 'AUTOPISTA*', 'LAVADERO*']],
+  ['vivienda', ['COM PROP*', 'COMUNIDAD*', 'SECURITAS*', 'CALDERA*', 'LEROY*', 'BRICO*', 'BAUHAUS',
+    'IKEA', 'FERRETER*', 'BIMAGO', 'OBM', 'VENALTA*', 'CERRAJER*', 'FONTANER*', 'ELECTRICISTA*',
+    'MUEBLES*', 'JARDIN*', 'VIVEROS*', 'ALQUILER*']],
+  ['alimentacion', ['DIA', 'BM*', 'ALCAMPO', 'MI ALCAMPO*', 'LIDL', 'MERCADONA', 'CARREFOUR*',
+    'ALDI', 'EROSKI', 'CONSUM', 'SUPERCOR*', 'HIPERCOR*', 'SUPER', 'SUPERMERCAD*', 'CARNICERIA*',
+    'PESCADERIA*', 'FRUTERIA*', 'PANADERIA*', 'PANADEROS*', 'ALIMENTACION*', 'COMESTIBLES*',
+    'ULTRAMARINOS*', 'CHARCUTERIA*', 'QUESOS*', 'MARKET*', 'PRODUCTOS*', 'NATULIM', 'SP NATULIM']],
+  ['restauracion', ['BAR', 'BAR*', 'REST*', 'RESTAURANTE*', 'CAFE*', 'CAFETERIA*', 'PIZZ*', 'SUSHI*',
+    'TRATTORIA*', 'TABERNA*', 'ASADOR*', 'HOSTELEROS*', 'SERV HOSTELEROS*', 'TOPPING*', 'HELADO*',
+    'DO EAT*', 'VIPS', 'PRET A MANGER', 'STARBUCKS', 'CHURROS*', 'PASTELERIA*', 'LA PARRILLA*',
+    'BODEGA*', 'CERVEZA*', 'PHO', 'MCDONALD*', 'BURGER*', 'KFC', 'TELEPIZZA', 'DOMINO*', 'GLOVO',
+    'JUST EAT', 'UBER EATS', 'COMIDA*', 'PIZZERIA*']],
+  ['ocio', ['PARQUE*', 'CINE*', 'TEATRO*', 'DECATHLON*', 'SPRINTER*', 'HOBBIES*', 'THOMANN*',
+    'GIMNASIO*', 'GYM*', 'SPORT*', 'ENTRADAS*', 'EVENTBRITE', 'TICKETMASTER', 'LIBRERIA*',
+    'JUGUETES*', 'ESCAPE*', 'BOWLING*', 'KARTING*', 'PADEL*', 'TENIS*', 'PISCINA*',
+    'CASA DEL LIBRO']],
+  ['regalos', ['REGALO*', 'LOTERIA*', 'DONACION*', 'ONG', 'ASOCIACION*', 'CRUZ ROJA', 'UNICEF']],
+  ['compras', ['AMAZON*', 'TEMU*', 'ALIEXPRESS*', 'EBAY*', 'COMPRA PEDIDO', 'ZARA',
+    'NEXT ONLINE', 'NEXT', 'LA REDOUTE', 'MARKS*', 'SHOPPING*', 'TIENDA*', 'PAYPAL', 'SHEIN',
+    'PRIMARK', 'H M', 'MANGO', 'DECORACION*', 'WWW AMAZON*']],
+  ['transferencias_personas', ['BIZUM ENVIADO', 'TRANSFERENCIA REALIZADA', 'PAGO TRANSFERENCIAS',
+    'TRANSFER INMEDIATA', 'GASTOS', 'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO',
+    'AGO', 'AGOSTO', 'SEPT', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE']],
+  ['ingresos_terceros', ['BIZUM RECIBIDO', 'TRANSFERENCIA RECIBIDA', 'TRANSFERENCIAS RECIBIDAS',
+    'TRANSFERENCIA INMEDIATA RECIBIDA', 'DEVOLUCION*', 'ABONO DEVOLUCION*']],
+];
+
+function buildDefaultRules() {
+  const byId = new Map(
+    DEFAULT_CATEGORY_DEFS.filter((c) => c.jsonId).map((c) => [c.jsonId, c]));
+  const out = [];
+  for (const [catId, patterns] of JSON_RULES) {
+    const cat = byId.get(catId);
+    if (!cat) continue;
+    for (const pattern of patterns) {
+      out.push({
+        keyword: pattern, field: 'all', category: cat.name, kind: cat.kind,
+        isFixed: cat.kind === 'fijo' ? 1 : 0,
+        priority: 70, origin: 'json', pattern: true,
+      });
+    }
+  }
+  return out;
+}
+
+export const DEFAULT_RULES = buildDefaultRules();
 
 // Las etiquetas de traspaso (incluidas las personales) NO van en el codigo:
 // se configuran en la app (Ajustes) y se guardan en IndexedDB.
@@ -642,31 +736,53 @@ export function commonPrefixLen(a, b) {
   return i;
 }
 
-/** Primera regla que encaja (por prioridad) sobre texto normalizado, o null.
- * Las reglas aprendidas de la tarjeta (origin 'tarjeta') tambien encajan por
- * PREFIJO de al menos 10 caracteres: CaixaBank trunca los nombres de comercio
- * ('HEREDEROS DE J CO' frente a 'HEREDEROS DE J COLMENA'). */
-export function applyRules(concept, detail, rules) {
-  const conceptN = normalizeText(concept);
-  const detailN = normalizeText(detail);
+/** Comprueba un patron normalizado contra un texto normalizado. Sin '*' final
+ * la palabra o frase debe coincidir completa (limites de palabra); con '*'
+ * final, la ultima palabra puede continuar ('AGENCIA ESTATAL*' encaja con
+ * 'AGENCIA ESTATAL DE TRIBUTACION'). Las reglas aprendidas de la tarjeta
+ * (origin 'tarjeta') ademas encajan por PREFIJO comun de al menos 10
+ * caracteres, porque CaixaBank trunca los nombres de comercio. */
+function matchRuleText(text, keyword, rule) {
+  if (!text) return false;
+  if (text === keyword) return true;
+  if (rule.origin === 'tarjeta' && commonPrefixLen(text, keyword) >= 10) return true;
+  const star = keyword.endsWith('*');
+  const body = (star ? keyword.slice(0, -1) : keyword).trim();
+  if (!body) return false;
+  const esc = body.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('(?:^| )' + esc + (star ? '[^ ]*' : '') + '(?: |$)');
+  return re.test(text);
+}
+
+/**
+ * Motor de reglas: normaliza patron y texto (mayusculas, sin acentos, sin
+ * digitos ni signos, caracteres rotos reparados) y busca el primero que
+ * coincide por orden de prioridad (a igual prioridad, orden de insercion).
+ * Busca en Concepto+Movimiento (mode 'all', BBVA cuenta) o solo en Concepto
+ * (mode 'concepto', CaixaBank y tarjeta).
+ */
+export function applyRules(concept, detail, rules, mode = 'all') {
+  const conceptN = normalizeRuleText(concept);
+  const detailN = mode === 'concepto' ? '' : normalizeRuleText(detail);
   const sorted = [...rules].sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
   for (const rule of sorted) {
-    const keyword = normalizeText(rule.keyword);
+    const keyword = normalizeRuleText(rule.keyword);
     if (!keyword) continue;
     const field = (rule.field || 'all').toLowerCase();
-    const haystacks = [];
-    if (field === 'all' || field === 'concepto') haystacks.push(conceptN);
-    if (field === 'all' || field === 'detalle') haystacks.push(detailN);
-    if (haystacks.some((h) => h && (h.includes(keyword) ||
-        (rule.origin === 'tarjeta' && commonPrefixLen(h, keyword) >= 10)))) return rule;
+    const targets = [];
+    if (field === 'all' || field === 'concepto') targets.push(conceptN);
+    if ((field === 'all' || field === 'detalle') && detailN) targets.push(detailN);
+    if (targets.some((text) => matchRuleText(text, keyword, rule))) return rule;
   }
   return null;
 }
 
-/** Asigna categoria a los movimientos pendientes segun las reglas (in situ). */
-export function categorizePending(txs, rules) {
+/** Asigna categoria a los movimientos pendientes segun las reglas (in situ).
+ * mode: 'all' (BBVA cuenta, busca en Concepto+Movimiento) o 'concepto'
+ * (CaixaBank y tarjeta, solo Concepto). */
+export function categorizePending(txs, rules, mode = 'all') {
   for (const tx of txs) {
-    const match = applyRules(tx.concept, tx.detail, rules);
+    const match = applyRules(tx.concept, tx.detail, rules, mode);
     if (match) {
       tx.category = match.category;
       tx.subcategory = match.subcategory || null;
@@ -677,10 +793,11 @@ export function categorizePending(txs, rules) {
 }
 
 /** Devoluciones ('DEVOLUCION COMPRA'): heredan la categoria del cargo original
- * (mismo importe absoluto y signo opuesto en <= 30 dias). */
+ * (mismo importe absoluto y signo opuesto en <= 30 dias), aunque una regla la
+ * haya clasificado antes; el abono resta del gasto de esa categoria. */
 export function postprocessCaixaReturns(txs) {
   for (const tx of txs) {
-    if (tx.category != null || tx.amount <= 0) continue;
+    if (tx.amount <= 0) continue;
     if (!normalizeText(tx.concept).includes('DEVOLUCION')) continue;
     let best = null, bestDays = 31;
     for (const other of txs) {
@@ -769,13 +886,15 @@ function oppositeAmount(a, b) {
 
 /**
  * Parejas salida/entrada entre cuentas propias: importe opuesto y <= 3 dias,
- * sin depender del texto del concepto. Respeta las decisiones recordadas.
+ * sin depender del texto del concepto. Incluye a los candidatos marcados por
+ * etiquetas o categoria 'Traspasos internos': SOLO la pareja confirma el
+ * traspaso. Respeta las decisiones recordadas.
  * Devuelve {clear: [[salida, entrada]], ambiguous: [[opciones...]]}.
  */
 export function findPairCandidates(txs, decisions = []) {
   const decided = new Map(decisions.map((d) => [`${d.txOutId}|${d.txInId}`, d.decision]));
   const candidates = txs.filter((t) =>
-    !t.isInternal && !t.isPaired && Math.abs(t.amount) > AMOUNT_TOLERANCE);
+    !t.isPaired && Math.abs(t.amount) > AMOUNT_TOLERANCE);
   const outs = candidates.filter((t) => t.amount < 0)
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id - b.id));
   const ins = candidates.filter((t) => t.amount > 0);
@@ -813,11 +932,12 @@ export function findPairCandidates(txs, decisions = []) {
   return { clear, ambiguous };
 }
 
-/** Total traspasado en el periodo (suma de salidas internas, en positivo). */
+/** Total traspasado en el periodo: solo traspasos CONFIRMADOS con pareja
+ * (isPaired), en positivos por su lado de salida. */
 export function transfersMonthTotal(txs) {
   let total = 0;
   for (const tx of txs) {
-    if (!(tx.isInternal || tx.isPaired)) continue;
+    if (!tx.isPaired) continue;
     if (tx.amount < 0) total += Math.abs(tx.amount);
   }
   return total;
@@ -837,14 +957,66 @@ export function isReturnTx(t) {
     (t.amount > 0 && normalizeText(t.concept).includes('DEVOLUCION'));
 }
 
-/** Movimientos que cuentan para ingresos y gastos: sin traspasos internos ni
- * emparejados; excluye cargos de tarjeta si el extracto de la tarjeta tiene datos. */
+/** Movimientos que cuentan para ingresos y gastos: sin traspasos CONFIRMADOS
+ * (pareja) ni cargos de tarjeta cuando el extracto de la tarjeta tiene datos.
+ * Los candidatos sin pareja (etiquetas, categoria 'Traspasos internos') NO se
+ * excluyen aqui: pasan a Por clasificar y cuentan segun su importe. */
 export function effectiveFlows(txs, accounts) {
   const cardIds = new Set(accounts.filter((a) => a.isCardAccount).map((a) => a.id));
   const cardHasData = cardIds.size > 0 &&
     txs.some((t) => cardIds.has(t.accountId));
   return txs.filter((t) =>
-    !t.isInternal && !t.isPaired && !(cardHasData && t.isCardCharge));
+    !t.isPaired && !(cardHasData && t.isCardCharge));
+}
+
+/**
+ * Mapa nombre de categoria -> tipo efectivo. 'Por clasificar' (jsonId o
+ * nombre) se marca especial porque se comporta como categoria vacia.
+ */
+export function categoryKinds(categories) {
+  const map = new Map();
+  for (const c of categories || []) {
+    const isPorClasificar = c.jsonId === 'por_clasificar' ||
+      normalizeText(c.name) === 'POR CLASIFICAR';
+    map.set(c.name, isPorClasificar ? 'por_clasificar' : (c.kind || 'variable'));
+  }
+  return map;
+}
+
+/**
+ * Clasifica un movimiento ya filtrado (sin parejas) para ingresos y gastos:
+ * - 'ingreso': suma a ingresos.
+ * - 'gasto': suma a gastos (importes positivos RESTAN: abonos en categorias
+ *   de gasto, devoluciones).
+ * - 'ahorro': excluido (Ahorro e inversion no es gasto).
+ * - 'traspaso': excluido (pagos de tarjeta sin pareja; las parejas ya se
+ *   filtraron en effectiveFlows).
+ */
+export function classifyTx(tx, kinds) {
+  const kind = tx.category == null ? null : (kinds.get(tx.category) ?? 'variable');
+  if (tx.isPaired) return 'traspaso';
+  if (tx.amount > 0 && normalizeText(tx.concept).includes(CARD_RECEIPT_CONCEPT)) {
+    return 'traspaso'; // pago de tarjeta sin pareja: a la espera del recibo
+  }
+  if (isReturnTx(tx) && tx.amount > 0) return 'gasto';
+  if (tx.amount < 0) return kind === 'ahorro' ? 'ahorro' : 'gasto';
+  // Abonos (importe positivo):
+  if (kind === 'ahorro') return 'ahorro';
+  if (kind === 'ingreso' || kind == null || kind === 'por_clasificar' || kind === 'neutra') {
+    return 'ingreso';
+  }
+  return 'gasto';
+}
+
+/** True si el movimiento debe salir en la cola de pendientes: sin categoria,
+ * 'Por clasificar', o candidato a traspaso interno sin pareja confirmada. */
+export function isPendingTx(tx, kinds) {
+  if (tx.isPaired) return false;
+  const kind = tx.category == null ? null : (kinds.get(tx.category) ?? 'variable');
+  if (tx.category == null) return true;
+  if (kind === 'neutra' || kind === 'por_clasificar') return true;
+  if (tx.isInternal && (kind == null || kind === 'por_clasificar')) return true;
+  return false;
 }
 
 export function cardChargeWarnings(txs, accounts) {
@@ -880,9 +1052,10 @@ export function liquidityAt(txs, accounts, endMonth) {
 }
 
 /** Gasto mensual medio de los ultimos `months` meses (excluido el mes final).
- * Las devoluciones (isReturn, abonos) restan del gasto de su mes. */
-export function avgExpenseLastMonths(flows, endMonth, months = 6) {
-  const relevant = flows.filter((t) => t.amount < 0 || isReturnTx(t));
+ * Usa la clasificacion por tipo de categoria: los abonos restan y el ahorro
+ * no cuenta como gasto. */
+export function avgExpenseLastMonths(flows, endMonth, months = 6, kinds = new Map()) {
+  const relevant = flows.filter((t) => classifyTx(t, kinds) === 'gasto');
   if (!relevant.length) return 0;
   const [y, m] = endMonth.split('-').map(Number);
   const monthly = new Map();
@@ -898,8 +1071,12 @@ export function avgExpenseLastMonths(flows, endMonth, months = 6) {
   return [...monthly.values()].reduce((a, b) => a + b, 0) / monthly.size;
 }
 
-/** KPIs del mes (y del mes anterior para las variaciones), sin traspasos internos. */
-export function monthKPIs(allTxs, accounts, month, previousMonth = null) {
+/** KPIs del mes (y del mes anterior para las variaciones), sin traspasos
+ * confirmados. `categories` alimenta los tipos (fijo/variable/ahorro/neutra);
+ * si no viene, se usan las categorias por defecto. */
+export function monthKPIs(allTxs, accounts, month, categories = null, previousMonth = null) {
+  const kinds = categories ? categoryKinds(categories)
+    : categoryKinds(DEFAULT_CATEGORY_DEFS.map((c) => ({ name: c.name, kind: c.kind, jsonId: c.jsonId })));
   if (!previousMonth) {
     const [y, m] = month.split('-').map(Number);
     const d = new Date(Date.UTC(y, m - 2, 1));
@@ -912,9 +1089,9 @@ export function monthKPIs(allTxs, accounts, month, previousMonth = null) {
     const sub = flows.filter((t) => t.month === m);
     let ingresos = 0, gastos = 0;
     for (const t of sub) {
-      if (t.amount < 0) gastos += -t.amount;
-      else if (isReturnTx(t)) gastos -= t.amount; // devolucion: resta del gasto
-      else ingresos += t.amount;
+      const bucket = classifyTx(t, kinds);
+      if (bucket === 'ingreso') ingresos += t.amount;
+      else if (bucket === 'gasto') gastos += -t.amount;
     }
     return { ingresos, gastos, ahorro: ingresos - gastos };
   };
@@ -922,15 +1099,15 @@ export function monthKPIs(allTxs, accounts, month, previousMonth = null) {
   const prev = periodStats(previousMonth);
 
   const liquidez = liquidityAt(withMonth, accounts, month);
-  const gastoMedio = avgExpenseLastMonths(flows, month, 6);
-  const prevGastoMedio = avgExpenseLastMonths(flows, previousMonth, 6);
+  const gastoMedio = avgExpenseLastMonths(flows, month, 6, kinds);
+  const prevGastoMedio = avgExpenseLastMonths(flows, previousMonth, 6, kinds);
   const colchon = gastoMedio > 0 ? liquidez / gastoMedio : 0;
   const prevLiquidez = liquidityAt(withMonth, accounts, previousMonth);
   const prevColchon = prevGastoMedio > 0 ? prevLiquidez / prevGastoMedio : 0;
 
   const subAll = withMonth.filter((t) => t.month === month);
   const traspasos = -subAll
-    .filter((t) => t.amount < 0 && (t.isInternal || t.isPaired))
+    .filter((t) => t.amount < 0 && t.isPaired)
     .reduce((a, t) => a + t.amount, 0);
 
   return {
@@ -944,27 +1121,28 @@ export function monthKPIs(allTxs, accounts, month, previousMonth = null) {
   };
 }
 
-/** Ingresos vs gastos vs ahorro por mes (ordenado). */
-export function monthlySeries(flows) {
+/** Ingresos vs gastos vs ahorro por mes (ordenado), con tipos de categoria. */
+export function monthlySeries(flows, kinds = new Map()) {
   const map = new Map();
   for (const tx of flows) {
     const m = monthOf(tx.date);
     const s = map.get(m) || { month: m, Ingresos: 0, Gastos: 0 };
-    if (tx.amount < 0) s.Gastos += -tx.amount;
-    else if (isReturnTx(tx)) s.Gastos -= tx.amount;
-    else s.Ingresos += tx.amount;
+    const bucket = classifyTx(tx, kinds);
+    if (bucket === 'ingreso') s.Ingresos += tx.amount;
+    else if (bucket === 'gasto') s.Gastos += -tx.amount;
     map.set(m, s);
   }
   return [...map.values()].sort((a, b) => (a.month < b.month ? -1 : 1))
     .map((s) => ({ ...s, Ahorro: s.Ingresos - s.Gastos }));
 }
 
-/** Donut del mes: [{category, subcategory, gasto}] ordenado descendente. */
-export function expensesByCategoryDetail(flows, month) {
+/** Donut del mes: [{category, subcategory, gasto}] ordenado descendente.
+ * Solo movimientos que cuentan como gasto segun su tipo de categoria. */
+export function expensesByCategoryDetail(flows, month, kinds = new Map()) {
   const map = new Map();
   for (const tx of flows) {
     if (monthOf(tx.date) !== month) continue;
-    if (tx.amount >= 0 && !isReturnTx(tx)) continue;
+    if (classifyTx(tx, kinds) !== 'gasto') continue;
     const category = tx.category || '(sin categoria)';
     const subcategory = tx.subcategory || '';
     const key = category + '\u0000' + subcategory;
