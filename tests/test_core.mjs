@@ -19,6 +19,7 @@ import {
   expensesByCategoryDetail, balanceEvolution, balanceEvolutionTotal,
   DEFAULT_RULES, parseBBVACard, isBBVACardRows, matchCardReceipts,
   cardReceiptPairingWarnings, CARD_RECEIPT_CONCEPT, CARD_CATEGORY_MAP_DEFAULTS, accountEffectiveInitial, liquidityAt, expensesByCategoryRange,
+  monthlyGastoSeries, merchantLabel, merchantLabelMatches, topMerchants,
   normalizeMerchant, cardMerchantSuggestions, commonPrefixLen, DEFAULT_CATEGORY_DEFS,
   categoryKinds, classifyTx, isPendingTx, effectiveFlows, resolveBankCategory,
 } from '../docs/js/core.js';
@@ -507,6 +508,34 @@ test('expensesByCategoryRange: agrega meses del rango con abonos y traspasos', (
   assert.equal(sinPareja.gasto, 300);
   assert.ok(!rango.some((d) => d.category === 'Traspasos internos'));
   assert.ok(!rango.some((d) => d.category === 'Ahorro e inversión'));
+});
+
+test('evolucion por categoria y comercio: serie mensual y top comercios', () => {
+  const kinds = categoryKinds(DEFAULT_CATEGORY_DEFS.map((d) => (
+    { name: d.name, kind: d.kind, jsonId: d.jsonId })));
+  const txs = [
+    tx({ id: 1, date: '2025-03-05', concept: 'Compra con tarjeta', detail: 'AMAZON MKTPLACE PMTS', amount: -30, category: 'Compras (ropa, online, otros)' }),
+    tx({ id: 2, date: '2025-04-05', concept: 'AMAZON ES', detail: '', amount: -20, category: 'Compras (ropa, online, otros)' }),
+    tx({ id: 3, date: '2025-04-06', concept: 'AMAZON PRIME', detail: '', amount: -5, category: 'Suscripciones y servicios digitales' }),
+    tx({ id: 4, date: '2025-05-05', concept: 'WWW AMAZON ES', detail: '', amount: -10, category: 'Compras (ropa, online, otros)' }),
+    tx({ id: 5, date: '2025-05-06', concept: 'COMPRA PEDIDO', detail: 'CAMAZON SL', amount: -40, category: 'Compras (ropa, online, otros)' }),
+  ];
+  const meses = ['2025-03', '2025-04', '2025-05'];
+  const esAmazon = (t) => merchantLabelMatches(merchantLabel(t), 'AMAZON');
+  const serie = monthlyGastoSeries(txs, meses, kinds, esAmazon);
+  // Abril suma 20 + 5: AMAZON PRIME tambien encaja con la busqueda AMAZON.
+  assert.deepEqual(serie.map((p) => p.gasto), [30, 25, 10]); // CAMAZON no encaja
+  const top = topMerchants(txs, meses, kinds, esAmazon, 10);
+  assert.deepEqual(top.map((g) => g.name),
+    ['AMAZON MKTPLACE PMTS', 'AMAZON ES', 'WWW AMAZON ES', 'AMAZON PRIME']);
+  // Cada movimiento conserva su categoria: Prime sale como Suscripciones.
+  const prime = top.find((g) => g.name === 'AMAZON PRIME');
+  assert.deepEqual(prime.categories, ['Suscripciones y servicios digitales']);
+  assert.deepEqual(prime.count, 1);
+  assert.deepEqual(prime.total, 5);
+  const todoCat = monthlyGastoSeries(txs, meses, kinds,
+    (t) => t.category === 'Compras (ropa, online, otros)');
+  assert.deepEqual(todoCat.map((p) => p.gasto), [30, 20, 50]); // 40 de CAMAZON incluido
 });
 
 test('isPendingTx y effectiveFlows: cola y exclusion solo de parejas', () => {

@@ -186,6 +186,9 @@ async function renderPanel(main) {
     : accounts.filter((a) => a.owner === v);
   const container = h('div', {});
 
+  // Estado de la tarjeta de evolucion (persiste al repintar el Panel).
+  const evoState = { mode: 'categoria', category: '', commerce: '', range: '12' };
+
   main.appendChild(h('div', { class: 'row' }, [viewSel, monthSel, rangeSel]));
   main.appendChild(h('p', { class: 'hint' },
     'Los KPIs describen SOLO el mes elegido en el desplegable de la derecha. El donut de categorías admite un rango (último selector); la gráfica de barras y la de saldo muestran todos los meses.'));
@@ -262,6 +265,93 @@ async function renderPanel(main) {
         ? `Total del rango: ${core.fmtEur(totalRango)} \u00b7 media mensual: ` +
           `${core.fmtEur(totalRango / rangeMonths.length)} (${rangeMonths.length} ${rangeMonths.length === 1 ? 'mes' : 'meses'})`
         : 'Sin gastos en el rango.'));
+
+    // Grafico 2b: evolucion de una categoria o de un comercio + top comercios.
+    const gastoCats = categories.filter((c) => ['fijo', 'variable'].includes(c.kind));
+    const evoCard = card('', h('h2', {}, 'Evolución de gasto'),
+      h('p', { class: 'hint' },
+        'Elige una categoría o busca un comercio (p. ej. AMAZON encaja con AMAZON MKTPLACE y con WWW AMAZON). El rango termina en el último mes con datos de esta vista.'));
+    const evoMode = h('select', { class: 'select' }, [
+      h('option', { value: 'categoria' }, 'Categoría'),
+      h('option', { value: 'comercio' }, 'Comercio'),
+    ]);
+    evoMode.value = evoState.mode;
+    const evoCat = h('select', { class: 'select' },
+      gastoCats.map((c) => h('option', { value: c.name }, c.name)));
+    if (!evoState.category && gastoCats.length) evoState.category = gastoCats[0].name;
+    evoCat.value = evoState.category;
+    const evoCom = h('input', { class: 'input', type: 'search',
+      placeholder: 'Comercio (p. ej. AMAZON)', value: evoState.commerce });
+    const evoRange = h('select', { class: 'select' }, [
+      h('option', { value: '6' }, 'Últimos 6 meses'),
+      h('option', { value: '12' }, 'Últimos 12 meses'),
+      h('option', { value: 'todo' }, 'Todo el histórico'),
+    ]);
+    evoRange.value = evoState.range;
+    const evoBody = h('div', {});
+    const syncEvoControls = () => {
+      evoCat.style.display = evoState.mode === 'categoria' ? '' : 'none';
+      evoCom.style.display = evoState.mode === 'comercio' ? '' : 'none';
+    };
+    evoMode.addEventListener('change', () => { evoState.mode = evoMode.value; syncEvoControls(); renderEvo(); });
+    evoCat.addEventListener('change', () => { evoState.category = evoCat.value; renderEvo(); });
+    evoCom.addEventListener('change', () => { evoState.commerce = evoCom.value; renderEvo(); });
+    evoRange.addEventListener('change', () => { evoState.range = evoRange.value; renderEvo(); });
+    syncEvoControls();
+
+    function renderEvo() {
+      evoBody.innerHTML = '';
+      const rms = evoState.range === 'todo'
+        ? months
+        : months.slice(Math.max(0, months.length - Number(evoState.range)));
+      if (!rms.length) { evoBody.appendChild(h('p', {}, 'Sin meses con datos.')); return; }
+      let filterTx, titulo, vacio;
+      if (evoState.mode === 'categoria') {
+        if (!evoState.category) { evoBody.appendChild(h('p', {}, 'Elige una categoría.')); return; }
+        filterTx = (t) => t.category === evoState.category;
+        titulo = `Gasto en ${evoState.category}`;
+        vacio = 'Sin gastos de esta categoría en el rango.';
+      } else {
+        const q = core.normalizeMerchant(evoState.commerce);
+        if (!q) { evoBody.appendChild(h('p', {}, 'Escribe un comercio.')); return; }
+        filterTx = (t) => core.merchantLabelMatches(core.merchantLabel(t), q);
+        titulo = `Gasto en "${evoState.commerce.trim().toUpperCase()}"`;
+        vacio = 'Sin movimientos de ese comercio en el rango (prueba con menos letras).';
+      }
+      evoBody.appendChild(h('h3', {}, titulo));
+      const serie = core.monthlyGastoSeries(flows, rms, kinds, filterTx);
+      const total = serie.reduce((s, p) => s + p.gasto, 0);
+      const media = total / rms.length;
+      if (total > 0) {
+        barLineChart(evoBody, serie.map((p) => p.month), [
+          { name: 'Gasto', values: serie.map((p) => p.gasto), type: 'line', color: '#c62828' },
+          { name: 'Media', values: serie.map(() => Math.round(media * 100) / 100), type: 'line', color: '#1565c0' },
+        ]);
+        evoBody.appendChild(h('p', { class: 'hint' },
+          `Total: ${core.fmtEur(total)} \u00b7 media mensual: ${core.fmtEur(media)}`));
+      } else {
+        evoBody.appendChild(h('p', {}, vacio));
+      }
+      const top = core.topMerchants(flows, rms, kinds, filterTx, 10);
+      if (top.length) {
+        evoBody.appendChild(h('h3', {}, 'Top comercios en el rango'));
+        for (const g of top) {
+          evoBody.appendChild(h('div', { class: 'tx-row' }, [
+            h('div', { class: 'tx-main' }, [
+              h('span', { class: 'tx-concept' }, g.name),
+              h('span', { class: 'tx-sub' },
+                `${g.count} movimiento${g.count === 1 ? '' : 's'}` +
+                `${g.categories.length ? ' \u00b7 ' + g.categories.join(', ') : ''}`),
+            ]),
+            h('span', { class: 'tx-amount neg' }, core.fmtEur(g.total)),
+          ]));
+        }
+      }
+    }
+    renderEvo();
+    evoCard.appendChild(h('div', { class: 'form' }, [evoMode, evoCat, evoCom, evoRange]));
+    evoCard.appendChild(evoBody);
+    container.appendChild(evoCard);
 
     // Grafico 3: evolucion del saldo (los puntos van como {x: fecha, y: saldo}).
     const g3 = card('', h('h2', {}, 'Evolución del saldo'));

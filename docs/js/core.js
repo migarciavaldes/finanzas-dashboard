@@ -1171,6 +1171,66 @@ export function expensesByCategoryRange(flows, months, kinds = new Map()) {
     .sort((a, b) => b.gasto - a.gasto);
 }
 
+/**
+ * Serie mensual de gasto para un subconjunto de movimientos (una categoria o
+ * un comercio): [{month, gasto}] con un punto por cada mes de la lista, en el
+ * mismo orden. Solo gastos segun su tipo de categoria.
+ */
+export function monthlyGastoSeries(flows, months, kinds = new Map(), filterTx = () => true) {
+  const set = new Set(months);
+  const totals = new Map();
+  for (const tx of flows) {
+    const m = monthOf(tx.date);
+    if (!set.has(m)) continue;
+    if (classifyTx(tx, kinds) !== 'gasto') continue;
+    if (!filterTx(tx)) continue;
+    totals.set(m, (totals.get(m) || 0) - tx.amount);
+  }
+  return months.map((m) => ({ month: m, gasto: Math.round((totals.get(m) || 0) * 100) / 100 }));
+}
+
+/** Texto de comercio de un movimiento: en BBVA cuenta el comercio esta en el
+ * detalle (Movimiento/Observaciones), en CaixaBank y tarjeta en el Concepto. */
+export function merchantLabel(tx) {
+  const detailFirst = String(tx.detail || '').split('|')[0].trim();
+  return normalizeMerchant(detailFirst || tx.concept || '');
+}
+
+/** Coincidencia de comercio por texto normalizado: el comercio empieza por la
+ * consulta o la contiene como palabra entera (AMAZON encaja con AMAZON
+ * MKTPLACE PMTS, no con CAMAZON). */
+export function merchantLabelMatches(label, query) {
+  const q = normalizeMerchant(query);
+  if (!q || !label) return false;
+  return label.startsWith(q) || label.includes(' ' + q);
+}
+
+/** Top comercios de un subconjunto de movimientos en un rango de meses:
+ * [{name, count, total, categories}] ordenado por gasto. */
+export function topMerchants(flows, months, kinds = new Map(), filterTx = () => true, limit = 10) {
+  const set = new Set(months);
+  const map = new Map();
+  for (const tx of flows) {
+    if (!set.has(monthOf(tx.date))) continue;
+    if (classifyTx(tx, kinds) !== 'gasto') continue;
+    if (!filterTx(tx)) continue;
+    const name = merchantLabel(tx) || '(sin detalle)';
+    const g = map.get(name) || { name, count: 0, total: 0, categories: new Set() };
+    g.count++;
+    g.total += -tx.amount;
+    if (tx.category) g.categories.add(tx.category);
+    map.set(name, g);
+  }
+  return [...map.values()]
+    .map((g) => ({
+      name: g.name, count: g.count, total: Math.round(g.total * 100) / 100,
+      categories: [...g.categories],
+    }))
+    .filter((g) => g.total > 0)
+    .sort((a, b) => b.total - a.total)
+    .slice(0, limit);
+}
+
 /** Saldo inicial EFECTIVO de una cuenta: el saldo ANTES del primer movimiento
  * que trae saldo del extracto (es la referencia fiable); si el extracto no
  * trae saldos (tarjeta), el saldo inicial guardado. */
