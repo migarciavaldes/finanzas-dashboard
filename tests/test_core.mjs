@@ -18,7 +18,7 @@ import {
   detectLabelBased, findPairCandidates, monthKPIs, monthlySeries,
   expensesByCategoryDetail, balanceEvolution, balanceEvolutionTotal,
   DEFAULT_RULES, parseBBVACard, isBBVACardRows, matchCardReceipts,
-  cardReceiptPairingWarnings, CARD_RECEIPT_CONCEPT, CARD_CATEGORY_MAP_DEFAULTS, accountEffectiveInitial, liquidityAt,
+  cardReceiptPairingWarnings, CARD_RECEIPT_CONCEPT, CARD_CATEGORY_MAP_DEFAULTS, accountEffectiveInitial, liquidityAt, expensesByCategoryRange,
   normalizeMerchant, cardMerchantSuggestions, commonPrefixLen, DEFAULT_CATEGORY_DEFS,
   categoryKinds, classifyTx, isPendingTx, effectiveFlows, resolveBankCategory,
 } from '../docs/js/core.js';
@@ -482,6 +482,31 @@ test('classifyTx: ahorro no es gasto, abono resta, neutra sin pareja cuenta', ()
   // Sin categoria: por su signo.
   assert.equal(classifyTx(tx({ amount: -50, category: null }), kinds), 'gasto');
   assert.equal(classifyTx(tx({ amount: 50, category: null }), kinds), 'ingreso');
+});
+
+test('expensesByCategoryRange: agrega meses del rango con abonos y traspasos', () => {
+  const kinds = categoryKinds(DEFAULT_CATEGORY_DEFS.map((d) => (
+    { name: d.name, kind: d.kind, jsonId: d.jsonId })));
+  const txs = [
+    tx({ id: 1, date: '2025-04-10', amount: -100, category: 'Alimentación' }),
+    tx({ id: 2, date: '2025-05-10', amount: -50, category: 'Alimentación' }),
+    tx({ id: 3, date: '2025-05-11', amount: -30, category: 'Alimentación' }),
+    tx({ id: 4, date: '2025-05-12', amount: 20, category: 'Alimentación' }), // abono: resta
+    tx({ id: 5, date: '2025-05-13', amount: -40, category: 'Transporte y vehículo' }),
+    tx({ id: 6, date: '2025-05-14', amount: -300, category: 'Traspasos internos' }), // sin pareja: gasto "Por clasificar"
+    tx({ id: 7, date: '2025-05-15', amount: -70, category: 'Ahorro e inversión' }), // ahorro: no es gasto
+    tx({ id: 8, date: '2025-06-10', amount: -999, category: 'Alimentación' }), // fuera del rango
+  ];
+  const mayo = expensesByCategoryDetail(txs, '2025-05', kinds);
+  assert.equal(mayo.find((d) => d.category === 'Alimentación').gasto, 60); // 50 + 30 - 20
+  const rango = expensesByCategoryRange(txs, ['2025-04', '2025-05'], kinds);
+  assert.equal(rango.find((d) => d.category === 'Alimentación').gasto, 160); // 100 + 60
+  const transp = rango.find((d) => d.category === 'Transporte y vehículo');
+  assert.equal(transp.gasto, 40);
+  const sinPareja = rango.find((d) => d.category === 'Por clasificar');
+  assert.equal(sinPareja.gasto, 300);
+  assert.ok(!rango.some((d) => d.category === 'Traspasos internos'));
+  assert.ok(!rango.some((d) => d.category === 'Ahorro e inversión'));
 });
 
 test('isPendingTx y effectiveFlows: cola y exclusion solo de parejas', () => {

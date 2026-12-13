@@ -176,14 +176,19 @@ async function renderPanel(main) {
   const viewSel = h('select', { class: 'select', onchange: (e) => { view = e.target.value; paint(); } },
     ['Hogar', ...owners, 'Común'].map((v) => h('option', { value: v }, v)));
   const monthSel = h('select', { class: 'select', onchange: (e) => { paint(); } });
+  const rangeSel = h('select', { class: 'select', onchange: () => { paint(); } },
+    [
+      ['mes', 'Mes seleccionado'], ['3', 'Últimos 3 meses'], ['6', 'Últimos 6 meses'],
+      ['12', 'Últimos 12 meses'], ['todo', 'Todo el histórico'],
+    ].map(([v, label]) => h('option', { value: v }, label)));
   const accountsForView = (v) => v === 'Hogar' ? accounts
     : v === 'Común' ? accounts.filter((a) => a.type === 'comun')
     : accounts.filter((a) => a.owner === v);
   const container = h('div', {});
 
-  main.appendChild(h('div', { class: 'row' }, [viewSel, monthSel]));
+  main.appendChild(h('div', { class: 'row' }, [viewSel, monthSel, rangeSel]));
   main.appendChild(h('p', { class: 'hint' },
-    'Los KPIs y el donut describen SOLO el mes elegido en el desplegable de la derecha; elige ahí el mes que quieras ver. La gráfica de barras y la de saldo muestran todos los meses.'));
+    'Los KPIs describen SOLO el mes elegido en el desplegable de la derecha. El donut de categorías admite un rango (último selector); la gráfica de barras y la de saldo muestran todos los meses.'));
   main.appendChild(container);
 
   async function paint() {
@@ -225,15 +230,38 @@ async function renderPanel(main) {
         { name: 'Ahorro', values: series.map((s) => s.Ahorro), type: 'line', color: '#1565c0' },
       ]);
 
-    // Grafico 2: donut de categorias del mes.
-    const g2 = card('', h('h2', {}, `Gasto por categoría — ${month}`));
+    // Grafico 2: donut de categorias con rango configurable (por defecto, el
+    // mes seleccionado; presets terminando en ese mes; o todo el historico).
+    const range = rangeSel.value || 'mes';
+    let rangeMonths, rangeLabel;
+    if (range === 'todo') {
+      rangeMonths = months;
+      rangeLabel = 'Todo el histórico';
+    } else if (range === 'mes') {
+      rangeMonths = [month];
+      rangeLabel = month;
+    } else {
+      const n = Number(range);
+      const idx = months.indexOf(month);
+      rangeMonths = months.slice(Math.max(0, idx - (n - 1)), idx + 1);
+      rangeLabel = rangeMonths.length > 1
+        ? `${rangeMonths[0]} \u2192 ${month} (${rangeMonths.length} meses)`
+        : month;
+    }
+    const g2 = card('', h('h2', {}, `Gasto por categoría — ${rangeLabel}`));
     const g2div = h('div', {});
     g2.appendChild(g2div);
     container.appendChild(g2);
-    const donut = core.expensesByCategoryDetail(flows, month, kinds);
+    const donut = core.expensesByCategoryRange(flows, rangeMonths, kinds);
     donutChart(g2div,
       donut.map((d) => d.category + (d.subcategory ? ` / ${d.subcategory}` : '')),
       donut.map((d) => d.gasto));
+    const totalRango = donut.reduce((s, d) => s + d.gasto, 0);
+    g2.appendChild(h('p', { class: 'hint' },
+      donut.length
+        ? `Total del rango: ${core.fmtEur(totalRango)} \u00b7 media mensual: ` +
+          `${core.fmtEur(totalRango / rangeMonths.length)} (${rangeMonths.length} ${rangeMonths.length === 1 ? 'mes' : 'meses'})`
+        : 'Sin gastos en el rango.'));
 
     // Grafico 3: evolucion del saldo (los puntos van como {x: fecha, y: saldo}).
     const g3 = card('', h('h2', {}, 'Evolución del saldo'));

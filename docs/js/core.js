@@ -1141,11 +1141,23 @@ export function monthlySeries(flows, kinds = new Map()) {
 /** Donut del mes: [{category, subcategory, gasto}] ordenado descendente.
  * Solo movimientos que cuentan como gasto segun su tipo de categoria. */
 export function expensesByCategoryDetail(flows, month, kinds = new Map()) {
+  return expensesByCategoryRange(flows, [month], kinds);
+}
+
+/** Donut agregado sobre una LISTA de meses (rango): misma forma que el del
+ * mes, sumando los gastos de cada categoria en todos los meses del rango. */
+export function expensesByCategoryRange(flows, months, kinds = new Map()) {
+  const set = new Set(months);
   const map = new Map();
   for (const tx of flows) {
-    if (monthOf(tx.date) !== month) continue;
+    if (!set.has(monthOf(tx.date))) continue;
     if (classifyTx(tx, kinds) !== 'gasto') continue;
-    const category = tx.category || '(sin categoria)';
+    // Un traspaso interno SIN pareja cuenta como gasto, pero se muestra bajo
+    // 'Por clasificar' (la pareja es lo que confirma la exclusion).
+    const kind = tx.category == null ? null : (kinds.get(tx.category) ?? 'variable');
+    const category = !tx.category || kind === 'neutra' || kind === 'por_clasificar'
+      ? 'Por clasificar'
+      : tx.category;
     const subcategory = tx.subcategory || '';
     const key = category + '\u0000' + subcategory;
     map.set(key, (map.get(key) || 0) + -tx.amount);
