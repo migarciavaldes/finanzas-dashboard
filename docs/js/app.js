@@ -67,6 +67,14 @@ function setupUpdateBanner() {
         }
       });
     });
+    // Las PWAs instaladas pueden reanudarse desde memoria sin re-descargar
+    // nada, y entonces nunca llegarian a comprobar si hay version nueva.
+    // Comprueba al reabrir la app y cada 30 minutos.
+    const checkForUpdate = () => registration.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkForUpdate();
+    });
+    setInterval(checkForUpdate, 30 * 60 * 1000);
   });
 }
 
